@@ -27,6 +27,24 @@ the room. It places a replacement in a clear spot without overwriting your
 build. `/pocketrooms exit` also returns you along your entry path. Both
 commands are available to regular players.
 
+## Hopper automation
+
+Visit a room once to create it, then put a downward-facing hopper above
+each gateway and a hopper beneath each gateway. The inside gateway starts
+on the floor. Mine and raise it to leave space for the lower hopper.
+
+- Outside hopper above → room gateway → inside hopper below.
+- Inside hopper above → outside gateway → outside hopper below.
+
+Each direction has its own five-slot buffer. Full buffers back up into the
+sending hopper, and buffered items stay with the room when gateways move.
+There is one active outside gateway per room for automation. Items share
+one input stream so any filters belong in the room's build.
+
+The mod keeps the room's chunk ticking while the outside gateway's chunk is
+ticking. The room's ticket expires shortly after the outside gateway stops
+ticking. Keep the outside chunk active if the farm needs to run unattended.
+
 Entrances also work inside other rooms. The built-in exit in the inner room
 returns you to the room you just came from. Mine and move a doorway between
 rooms and the Overworld to keep using the same linked room.

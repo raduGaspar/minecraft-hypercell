@@ -10,8 +10,10 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.Container;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.inventory.AnvilMenu;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -137,9 +139,70 @@ public final class RoomRoundTrip implements FabricClientGameTest {
             context.waitFor(client -> client.player.getMainHandItem().isEmpty());
             visitRoom(context, server, MOVED_LEGACY_DOORWAY, 0, Blocks.DIAMOND_BLOCK, false);
             recoverLostGateway(context, server);
+            transferItemsBetweenDimensions(context, server);
+        }
+        try (var world = save.open()) {
+            verifyBufferedItemsAfterReload(world.getServer());
         }
         verifyLegacyLayout(context);
         LoggerFactory.getLogger(RoomRoundTrip.class).info("Pocket Rooms isolation, save/reload, relocation, and nested doorways passed");
+    }
+
+    private static void transferItemsBetweenDimensions(ClientGameTestContext context, TestServerContext server) {
+        var key = ResourceKey.create(Registries.DIMENSION, ROOM);
+        BlockPos outside = teleportToEntrance(context, server, SECOND_NEW_DOORWAY, 0);
+        rightClickBlock(context, SECOND_NEW_DOORWAY);
+        waitForPosition(context, ROOM, ARRIVAL_FLOOR.offset(SECOND_ROOM, 1, 0));
+        server.runCommand("execute in pocket_rooms:rooms run fill 36 67 4 36 67 5 minecraft:stone");
+        mineDoorway(context, server, INNER_DOORWAY.offset(SECOND_ROOM, 0, 0));
+        BlockPos elevatedGateway = new BlockPos(36, 68, 5);
+        placeHeldDoorway(context, server, elevatedGateway);
+        context.waitFor(client -> client.player.getMainHandItem().isEmpty());
+
+        server.runCommand("execute in pocket_rooms:rooms run setblock 36 66 5 minecraft:chest");
+        server.runCommand("execute in pocket_rooms:rooms run setblock 36 67 5 minecraft:hopper[facing=down]");
+        server.runCommand("execute in pocket_rooms:rooms run setblock 36 69 5 minecraft:hopper[facing=down]");
+        server.runCommand("execute in pocket_rooms:rooms run setblock 36 70 5 minecraft:chest");
+        server.runCommand("setblock 4 199 3 minecraft:chest");
+        server.runCommand("setblock 4 200 3 minecraft:hopper[facing=down]");
+        server.runCommand("setblock 4 202 3 minecraft:hopper[facing=down]");
+        server.runCommand("setblock 4 203 3 minecraft:chest");
+        rightClickBlock(context, elevatedGateway);
+        waitForPosition(context, Level.OVERWORLD.identifier(), outside);
+
+        // Let the ordinary teleport ticket expire before sending anything.
+        context.waitTicks(320);
+        server.runCommand("item replace block 4 203 3 container.0 with minecraft:raw_iron 12");
+        server.runCommand("item replace block 4 203 3 container.1 with minecraft:coal 9");
+        server.runCommand("execute in pocket_rooms:rooms run item replace block 36 70 5 container.0 with minecraft:copper_ingot 7");
+        server.waitFor(game -> {
+            var exterior = game.overworld();
+            var room = game.getLevel(key);
+            return exterior.getBlockEntity(new BlockPos(4, 199, 3)) instanceof Container output
+                && room.getBlockEntity(new BlockPos(36, 66, 5)) instanceof Container input
+                && input.countItem(Items.RAW_IRON) == 12
+                && input.countItem(Items.COAL) == 9
+                && output.countItem(Items.COPPER_INGOT) == 7
+                && game.getPlayerList().getPlayers().getFirst().level() == exterior;
+        });
+        LoggerFactory.getLogger(RoomRoundTrip.class).info("Pocket Rooms hopper transfer passed in both directions without a player inside");
+
+        server.runCommand("execute in pocket_rooms:rooms run setblock 36 67 5 minecraft:air");
+        server.runCommand("item replace block 4 203 3 container.0 with minecraft:emerald 5");
+        server.waitFor(game ->
+            game.overworld().getBlockEntity(new BlockPos(4, 203, 3)) instanceof Container source
+                && game.overworld().getBlockEntity(new BlockPos(4, 202, 3)) instanceof Container hopper
+                && source.isEmpty() && hopper.isEmpty());
+    }
+
+    private static void verifyBufferedItemsAfterReload(TestServerContext server) {
+        var key = ResourceKey.create(Registries.DIMENSION, ROOM);
+        server.waitFor(game -> game.getLevel(key).isLoaded(new BlockPos(36, 67, 5)));
+        server.runCommand("execute in pocket_rooms:rooms run setblock 36 67 5 minecraft:hopper[facing=down]");
+        server.waitFor(game -> game.getLevel(key).getBlockEntity(new BlockPos(36, 66, 5)) instanceof Container input
+            && input.countItem(Items.EMERALD) == 5 && input.countItem(Items.RAW_IRON) == 12
+            && input.countItem(Items.COAL) == 9);
+        LoggerFactory.getLogger(RoomRoundTrip.class).info("Pocket Rooms buffered items survived save and reload");
     }
 
     private static void recoverLostGateway(ClientGameTestContext context, TestServerContext server) {
@@ -212,7 +275,7 @@ public final class RoomRoundTrip implements FabricClientGameTest {
     }
 
     private static void mineDoorway(ClientGameTestContext context, TestServerContext server, BlockPos doorway) {
-        int approach = doorway.equals(INNER_DOORWAY) ? doorway.getZ() + 3 : doorway.getZ() - 3;
+        int approach = doorway.getZ() == INNER_DOORWAY.getZ() ? doorway.getZ() + 3 : doorway.getZ() - 3;
         teleportToEntrance(context, server, doorway, approach);
         server.runCommand("give @a minecraft:diamond_pickaxe");
         context.waitFor(client -> !client.player.getMainHandItem().isEmpty());
