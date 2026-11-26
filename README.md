@@ -17,9 +17,9 @@ and barrier walls and ceiling. The shell and exit reject ordinary player block
 breaking, including in Creative. Operator commands retain their normal powers.
 
 Each fresh doorway gets a UUID on placement, and its room is built on first
-use. To move an entrance, empty both hands, then crouch and right-click to pick
-it up, then place that same item elsewhere. It opens the same room with its
-contents intact. The exit inside remains fixed.
+use. To move an entrance, mine it with a pickaxe, collect the doorway it
+drops, and place that item elsewhere. It opens the same room with its contents
+intact. The exit inside remains fixed.
 
 You can rename a doorway in an anvil before placing it or after picking it up.
 The name stays with the doorway through placement and pickup. The UUID keeps
@@ -27,7 +27,7 @@ the room linked even when you change the name. To inspect the UUID of a placed
 doorway, run `/data get block <x> <y> <z> room_id` with commands enabled.
 
 Existing doors keep their rooms, including the original demo doorway. That
-doorway can now be moved using the same crouch and right-click interaction.
+doorway can be mined and moved in the same way.
 
 Run `./gradlew.bat build` to build the mod jar in `build/libs/`. Fabric API
 is required when installing the jar outside the development client.

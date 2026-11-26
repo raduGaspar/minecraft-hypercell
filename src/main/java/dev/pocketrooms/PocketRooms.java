@@ -23,8 +23,8 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.tags.ItemTags;
 import net.minecraft.world.InteractionResult;
-import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
@@ -67,7 +67,7 @@ public final class PocketRooms implements ModInitializer {
     private static final DataComponentType<UUID> ROOM_ID = DataComponentType.<UUID>builder()
         .persistent(UUIDUtil.STRING_CODEC).networkSynchronized(UUIDUtil.STREAM_CODEC).build();
     private static final Block DOORWAY = new DoorwayBlock(
-        BlockBehaviour.Properties.of().setId(DOORWAY_KEY).strength(-1.0F, 3_600_000.0F).noLootTable()
+        BlockBehaviour.Properties.of().setId(DOORWAY_KEY).strength(2.0F, 3_600_000.0F).requiresCorrectToolForDrops().noLootTable()
     );
     private static final BlockEntityType<DoorwayEntity> DOORWAY_ENTITY =
         FabricBlockEntityTypeBuilder.create(DoorwayEntity::new, DOORWAY).build();
@@ -80,7 +80,24 @@ public final class PocketRooms implements ModInitializer {
         var itemKey = ResourceKey.create(Registries.ITEM, DOORWAY_ID);
         Registry.register(BuiltInRegistries.ITEM, itemKey, new BlockItem(DOORWAY, new Item.Properties().setId(itemKey)));
         PlayerBlockBreakEvents.BEFORE.register((level, player, pos, state, entity) ->
-            !level.dimension().equals(ROOMS) || !isRoomInfrastructure(level, pos));
+            level.dimension().equals(ROOMS) ? !isRoomInfrastructure(level, pos)
+                : !state.is(DOORWAY) || player.getMainHandItem().is(ItemTags.PICKAXES));
+        PlayerBlockBreakEvents.AFTER.register((level, player, pos, state, entity) -> {
+            if (!level.dimension().equals(ROOMS) && state.is(DOORWAY)) {
+                dropDoorway(level, pos, entity);
+            }
+        });
+    }
+
+    private static void dropDoorway(Level level, BlockPos pos, BlockEntity entity) {
+        ItemStack stack = new ItemStack(DOORWAY);
+        if (entity instanceof DoorwayEntity entry) {
+            stack.set(ROOM_ID, entry.roomId);
+            stack.set(DataComponents.CUSTOM_NAME, entry.customName);
+        } else {
+            stack.set(ROOM_ID, LEGACY_ROOM_ID);
+        }
+        Block.popResource(level, pos, stack);
     }
 
     private static Identifier id(String path) {
@@ -235,27 +252,11 @@ public final class PocketRooms implements ModInitializer {
             if (player instanceof ServerPlayer serverPlayer) {
                 if (level.dimension().equals(ROOMS)) {
                     exit(serverPlayer);
-                } else if (player.isShiftKeyDown() && player.getMainHandItem().isEmpty() && player.mayBuild()) {
-                    pickUp(serverPlayer, pos);
                 } else {
                     enter(serverPlayer, pos);
                 }
             }
             return InteractionResult.SUCCESS;
-        }
-
-        private void pickUp(ServerPlayer player, BlockPos pos) {
-            ServerLevel level = player.level();
-            ItemStack stack = new ItemStack(this);
-            if (level.getBlockEntity(pos) instanceof DoorwayEntity entry) {
-                stack.set(ROOM_ID, entry.roomId);
-                stack.set(DataComponents.CUSTOM_NAME, entry.customName);
-            } else {
-                stack.set(ROOM_ID, LEGACY_ROOM_ID);
-            }
-            if (level.removeBlock(pos, false)) {
-                player.setItemInHand(InteractionHand.MAIN_HAND, stack);
-            }
         }
     }
 

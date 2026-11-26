@@ -70,6 +70,20 @@ public final class RoomRoundTrip implements FabricClientGameTest {
                     }
                 });
 
+                server.runCommand("give @a minecraft:diamond_pickaxe");
+                context.waitFor(client -> !client.player.getMainHandItem().isEmpty());
+                aimAtBlock(context, INNER_DOORWAY);
+                context.getInput().pressMouse(InputConstants.MOUSE_BUTTON_LEFT);
+                context.waitTicks(10);
+                server.runOnServer(game -> {
+                    var player = game.getPlayerList().getPlayers().getFirst();
+                    if (player.level().getBlockState(INNER_DOORWAY).isAir()) {
+                        throw new AssertionError("Creative broke the room exit");
+                    }
+                });
+                server.runCommand("clear @a");
+                context.waitFor(client -> client.player.getMainHandItem().isEmpty());
+
                 rightClickBlock(context, INNER_DOORWAY);
                 context.waitFor(client -> client.player != null && client.player.level().dimension().equals(Level.OVERWORLD)
                     && client.player.blockPosition().equals(new BlockPos(0, 201, 0)) && client.player.onGround());
@@ -91,15 +105,25 @@ public final class RoomRoundTrip implements FabricClientGameTest {
             server.runCommand("gamemode survival @a");
             context.waitFor(client -> !client.player.isCreative());
 
-            pickUpDoorway(context, server, FIRST_NEW_DOORWAY);
+            mineDoorway(context, server, FIRST_NEW_DOORWAY);
             context.waitFor(client -> "Workshop".equals(client.player.getMainHandItem().getHoverName().getString()));
             renameDoorway(server, "Farm");
             context.waitFor(client -> "Farm".equals(client.player.getMainHandItem().getHoverName().getString()));
             placeHeldDoorway(context, server, MOVED_DOORWAY);
             context.waitFor(client -> client.player.getMainHandItem().isEmpty());
-            visitRoom(context, server, MOVED_DOORWAY, 32, Blocks.GOLD_BLOCK, false);
+            context.getInput().holdKey(options -> options.keyShift);
+            try {
+                server.waitFor(game -> game.getPlayerList().getPlayers().getFirst().isShiftKeyDown());
+                visitRoom(context, server, MOVED_DOORWAY, 32, Blocks.GOLD_BLOCK, false);
+            } finally {
+                context.getInput().releaseKey(options -> options.keyShift);
+            }
 
-            pickUpDoorway(context, server, OUTER_DOORWAY);
+            server.runCommand("gamemode creative @a");
+            context.waitFor(client -> client.player.isCreative());
+            mineDoorway(context, server, OUTER_DOORWAY);
+            server.runCommand("gamemode survival @a");
+            context.waitFor(client -> !client.player.isCreative());
             placeHeldDoorway(context, server, MOVED_LEGACY_DOORWAY);
             context.waitFor(client -> client.player.getMainHandItem().isEmpty());
             visitRoom(context, server, MOVED_LEGACY_DOORWAY, 0, Blocks.DIAMOND_BLOCK, false);
@@ -126,17 +150,16 @@ public final class RoomRoundTrip implements FabricClientGameTest {
         context.waitFor(client -> BuiltInRegistries.BLOCK.getKey(client.level.getBlockState(doorway).getBlock()).equals(DOORWAY));
     }
 
-    private static void pickUpDoorway(ClientGameTestContext context, TestServerContext server, BlockPos doorway) {
+    private static void mineDoorway(ClientGameTestContext context, TestServerContext server, BlockPos doorway) {
         teleportToEntrance(context, server, doorway, 0);
-        context.getInput().holdKey(options -> options.keyShift);
-        try {
-            server.waitFor(game -> game.getPlayerList().getPlayers().getFirst().isShiftKeyDown());
-            rightClickBlock(context, doorway);
-            context.waitFor(client -> client.level.getBlockState(doorway).isAir()
-                && !client.player.getMainHandItem().isEmpty());
-        } finally {
-            context.getInput().releaseKey(options -> options.keyShift);
-        }
+        server.runCommand("give @a minecraft:diamond_pickaxe");
+        context.waitFor(client -> !client.player.getMainHandItem().isEmpty());
+        aimAtBlock(context, doorway);
+        context.getInput().holdMouseFor(InputConstants.MOUSE_BUTTON_LEFT, 15);
+        server.waitFor(game -> game.overworld().getBlockState(doorway).isAir());
+        server.runCommand("clear @a minecraft:diamond_pickaxe");
+        teleportToEntrance(context, server, doorway, doorway.getZ());
+        context.waitFor(client -> BuiltInRegistries.ITEM.getKey(client.player.getMainHandItem().getItem()).equals(DOORWAY));
     }
 
     private static void renameDoorway(TestServerContext server, String name) {
@@ -181,6 +204,11 @@ public final class RoomRoundTrip implements FabricClientGameTest {
     }
 
     private static void rightClickBlock(ClientGameTestContext context, BlockPos pos) {
+        aimAtBlock(context, pos);
+        context.getInput().pressMouse(InputConstants.MOUSE_BUTTON_RIGHT);
+    }
+
+    private static void aimAtBlock(ClientGameTestContext context, BlockPos pos) {
         // Let the camera finish interpolating the last teleport before aiming.
         context.waitTicks(3);
         context.getInput().lookAt(pos);
@@ -191,6 +219,5 @@ public final class RoomRoundTrip implements FabricClientGameTest {
                 ? hit.getType() + " at " + hit.getBlockPos() : String.valueOf(client.hitResult));
             throw new AssertionError("Could not aim at " + pos + "; hit " + target, timeout);
         }
-        context.getInput().pressMouse(InputConstants.MOUSE_BUTTON_RIGHT);
     }
 }
