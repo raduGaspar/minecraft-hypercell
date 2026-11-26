@@ -8,6 +8,8 @@ import net.fabricmc.fabric.api.client.gametest.v1.world.TestWorldSave;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.inventory.AnvilMenu;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -18,6 +20,8 @@ public final class RoomRoundTrip implements FabricClientGameTest {
     private static final BlockPos OUTER_DOORWAY = new BlockPos(0, 201, 3);
     private static final BlockPos FIRST_NEW_DOORWAY = new BlockPos(2, 201, 3);
     private static final BlockPos SECOND_NEW_DOORWAY = new BlockPos(4, 201, 3);
+    private static final BlockPos MOVED_DOORWAY = new BlockPos(6, 201, 3);
+    private static final BlockPos MOVED_LEGACY_DOORWAY = new BlockPos(8, 201, 3);
     private static final BlockPos INNER_DOORWAY = new BlockPos(4, 65, 2);
     private static final BlockPos ARRIVAL_FLOOR = new BlockPos(4, 64, 5);
     private static final BlockPos MARKER = new BlockPos(2, 65, 5);
@@ -31,7 +35,7 @@ public final class RoomRoundTrip implements FabricClientGameTest {
             save = world.getWorldSave();
             var server = world.getServer();
             try {
-                server.runCommand("fill -2 200 -2 4 200 5 minecraft:stone");
+                server.runCommand("fill -2 200 -2 8 200 5 minecraft:stone");
                 server.runCommand("setblock 0 201 3 pocket_rooms:doorway");
                 // A doorway from a pre-upgrade save has a block state and no block entity.
                 server.runOnServer(game -> game.overworld().removeBlockEntity(OUTER_DOORWAY));
@@ -84,19 +88,69 @@ public final class RoomRoundTrip implements FabricClientGameTest {
             visitRoom(context, server, SECOND_NEW_DOORWAY, 64, Blocks.AIR, false);
             visitRoom(context, server, FIRST_NEW_DOORWAY, 32, Blocks.GOLD_BLOCK, false);
             visitRoom(context, server, OUTER_DOORWAY, 0, Blocks.DIAMOND_BLOCK, false);
+            server.runCommand("gamemode survival @a");
+            context.waitFor(client -> !client.player.isCreative());
+
+            pickUpDoorway(context, server, FIRST_NEW_DOORWAY);
+            context.waitFor(client -> "Workshop".equals(client.player.getMainHandItem().getHoverName().getString()));
+            renameDoorway(server, "Farm");
+            context.waitFor(client -> "Farm".equals(client.player.getMainHandItem().getHoverName().getString()));
+            placeHeldDoorway(context, server, MOVED_DOORWAY);
+            context.waitFor(client -> client.player.getMainHandItem().isEmpty());
+            visitRoom(context, server, MOVED_DOORWAY, 32, Blocks.GOLD_BLOCK, false);
+
+            pickUpDoorway(context, server, OUTER_DOORWAY);
+            placeHeldDoorway(context, server, MOVED_LEGACY_DOORWAY);
+            context.waitFor(client -> client.player.getMainHandItem().isEmpty());
+            visitRoom(context, server, MOVED_LEGACY_DOORWAY, 0, Blocks.DIAMOND_BLOCK, false);
         }
-        LoggerFactory.getLogger(RoomRoundTrip.class).info("Pocket Rooms isolation and save/reload passed");
+        LoggerFactory.getLogger(RoomRoundTrip.class).info("Pocket Rooms isolation, save/reload, and doorway relocation passed");
     }
 
     private static void placeDoorway(ClientGameTestContext context, TestServerContext server, BlockPos doorway) {
-        teleportToEntrance(context, server, doorway, 2);
         server.runCommand("give @a pocket_rooms:doorway");
         context.waitFor(client -> !client.player.getMainHandItem().isEmpty());
+        if (doorway.equals(FIRST_NEW_DOORWAY)) {
+            renameDoorway(server, "Workshop");
+            context.waitFor(client -> "Workshop".equals(client.player.getMainHandItem().getHoverName().getString()));
+        }
+        placeHeldDoorway(context, server, doorway);
+        server.runCommand("clear @a");
+        context.waitFor(client -> client.player.getMainHandItem().isEmpty());
+    }
+
+    private static void placeHeldDoorway(ClientGameTestContext context, TestServerContext server, BlockPos doorway) {
+        teleportToEntrance(context, server, doorway, 2);
         rightClickBlock(context, doorway.below());
         server.waitFor(game -> BuiltInRegistries.BLOCK.getKey(game.overworld().getBlockState(doorway).getBlock()).equals(DOORWAY));
         context.waitFor(client -> BuiltInRegistries.BLOCK.getKey(client.level.getBlockState(doorway).getBlock()).equals(DOORWAY));
-        server.runCommand("clear @a");
-        context.waitFor(client -> client.player.getMainHandItem().isEmpty());
+    }
+
+    private static void pickUpDoorway(ClientGameTestContext context, TestServerContext server, BlockPos doorway) {
+        teleportToEntrance(context, server, doorway, 0);
+        context.getInput().holdKey(options -> options.keyShift);
+        try {
+            server.waitFor(game -> game.getPlayerList().getPlayers().getFirst().isShiftKeyDown());
+            rightClickBlock(context, doorway);
+            context.waitFor(client -> client.level.getBlockState(doorway).isAir()
+                && !client.player.getMainHandItem().isEmpty());
+        } finally {
+            context.getInput().releaseKey(options -> options.keyShift);
+        }
+    }
+
+    private static void renameDoorway(TestServerContext server, String name) {
+        server.runOnServer(game -> {
+            var player = game.getPlayerList().getPlayers().getFirst();
+            var anvil = new AnvilMenu(0, player.getInventory());
+            anvil.getSlot(0).set(player.getMainHandItem().copy());
+            anvil.setItemName(name);
+            var result = anvil.getSlot(2).getItem();
+            if (result.isEmpty() || !name.equals(result.getHoverName().getString())) {
+                throw new AssertionError("Anvil did not produce a doorway named " + name);
+            }
+            player.setItemInHand(InteractionHand.MAIN_HAND, result.copy());
+        });
     }
 
     private static void visitRoom(ClientGameTestContext context, TestServerContext server, BlockPos doorway,

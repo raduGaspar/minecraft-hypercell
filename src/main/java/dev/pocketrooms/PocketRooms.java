@@ -13,19 +13,25 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.GlobalPos;
 import net.minecraft.core.Registry;
 import net.minecraft.core.UUIDUtil;
+import net.minecraft.core.component.DataComponentType;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.ComponentSerialization;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.vehicle.DismountHelper;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -42,6 +48,7 @@ import net.minecraft.world.phys.Vec3;
 
 public final class PocketRooms implements ModInitializer {
     private static final Identifier DOORWAY_ID = id("doorway");
+    private static final UUID LEGACY_ROOM_ID = new UUID(0, 0);
     private static final ResourceKey<Level> ROOMS = ResourceKey.create(Registries.DIMENSION, id("rooms"));
     private static final ResourceKey<Block> DOORWAY_KEY = ResourceKey.create(Registries.BLOCK, DOORWAY_ID);
 
@@ -57,6 +64,8 @@ public final class PocketRooms implements ModInitializer {
         AttachmentRegistry.createPersistent(id("return_point"), GlobalPos.CODEC);
     private static final AttachmentType<Map<UUID, Integer>> ROOM_SLOTS =
         AttachmentRegistry.createPersistent(id("room_slots"), Codec.unboundedMap(UUIDUtil.STRING_CODEC, Codec.INT));
+    private static final DataComponentType<UUID> ROOM_ID = DataComponentType.<UUID>builder()
+        .persistent(UUIDUtil.STRING_CODEC).networkSynchronized(UUIDUtil.STREAM_CODEC).build();
     private static final Block DOORWAY = new DoorwayBlock(
         BlockBehaviour.Properties.of().setId(DOORWAY_KEY).strength(-1.0F, 3_600_000.0F).noLootTable()
     );
@@ -67,6 +76,7 @@ public final class PocketRooms implements ModInitializer {
     public void onInitialize() {
         Registry.register(BuiltInRegistries.BLOCK, DOORWAY_KEY, DOORWAY);
         Registry.register(BuiltInRegistries.BLOCK_ENTITY_TYPE, DOORWAY_ID, DOORWAY_ENTITY);
+        Registry.register(BuiltInRegistries.DATA_COMPONENT_TYPE, id("room_id"), ROOM_ID);
         var itemKey = ResourceKey.create(Registries.ITEM, DOORWAY_ID);
         Registry.register(BuiltInRegistries.ITEM, itemKey, new BlockItem(DOORWAY, new Item.Properties().setId(itemKey)));
         PlayerBlockBreakEvents.BEFORE.register((level, player, pos, state, entity) ->
@@ -133,11 +143,11 @@ public final class PocketRooms implements ModInitializer {
             return;
         }
 
-        // Doorways saved by the demo have no block entity and share the original room in slot zero.
         int slot = 0;
-        if (origin.getBlockEntity(doorway) instanceof DoorwayEntity entry && entry.roomId != null) {
+        UUID roomId = origin.getBlockEntity(doorway) instanceof DoorwayEntity entry ? entry.roomId : LEGACY_ROOM_ID;
+        if (!LEGACY_ROOM_ID.equals(roomId)) {
             Map<UUID, Integer> slots = room.getAttachedOrElse(ROOM_SLOTS, Map.of());
-            slot = slots.getOrDefault(entry.roomId, 0);
+            slot = slots.getOrDefault(roomId, 0);
             if (slot == 0) {
                 slot = slots.size() + 1;
                 if (slot >= GRID_WIDTH * GRID_WIDTH) {
@@ -145,7 +155,7 @@ public final class PocketRooms implements ModInitializer {
                     return;
                 }
                 var updatedSlots = new HashMap<>(slots);
-                updatedSlots.put(entry.roomId, slot);
+                updatedSlots.put(roomId, slot);
                 room.setAttached(ROOM_SLOTS, Map.copyOf(updatedSlots));
             }
         }
@@ -210,20 +220,49 @@ public final class PocketRooms implements ModInitializer {
         }
 
         @Override
+        public void setPlacedBy(Level level, BlockPos pos, BlockState state, LivingEntity placer, ItemStack stack) {
+            super.setPlacedBy(level, pos, state, placer, stack);
+            if (level instanceof ServerLevel && !level.dimension().equals(ROOMS)
+                && level.getBlockEntity(pos) instanceof DoorwayEntity entry) {
+                entry.roomId = stack.getOrDefault(ROOM_ID, entry.roomId);
+                entry.customName = stack.get(DataComponents.CUSTOM_NAME);
+                entry.setChanged();
+            }
+        }
+
+        @Override
         protected InteractionResult useWithoutItem(BlockState state, Level level, BlockPos pos, Player player, BlockHitResult hit) {
             if (player instanceof ServerPlayer serverPlayer) {
                 if (level.dimension().equals(ROOMS)) {
                     exit(serverPlayer);
+                } else if (player.isShiftKeyDown() && player.getMainHandItem().isEmpty() && player.mayBuild()) {
+                    pickUp(serverPlayer, pos);
                 } else {
                     enter(serverPlayer, pos);
                 }
             }
             return InteractionResult.SUCCESS;
         }
+
+        private void pickUp(ServerPlayer player, BlockPos pos) {
+            ServerLevel level = player.level();
+            ItemStack stack = new ItemStack(this);
+            if (level.getBlockEntity(pos) instanceof DoorwayEntity entry) {
+                stack.set(ROOM_ID, entry.roomId);
+                stack.set(DataComponents.CUSTOM_NAME, entry.customName);
+            } else {
+                stack.set(ROOM_ID, LEGACY_ROOM_ID);
+            }
+            if (level.removeBlock(pos, false)) {
+                player.setItemInHand(InteractionHand.MAIN_HAND, stack);
+            }
+        }
     }
 
     private static final class DoorwayEntity extends BlockEntity {
-        private UUID roomId;
+        // Pre-0.2 doorways have no saved room ID and open the original room.
+        private UUID roomId = LEGACY_ROOM_ID;
+        private Component customName;
 
         private DoorwayEntity(BlockPos pos, BlockState state) {
             super(DOORWAY_ENTITY, pos, state);
@@ -232,14 +271,16 @@ public final class PocketRooms implements ModInitializer {
         @Override
         protected void loadAdditional(ValueInput input) {
             super.loadAdditional(input);
-            roomId = input.read("room_id", UUIDUtil.STRING_CODEC).orElse(null);
+            roomId = input.read("room_id", UUIDUtil.STRING_CODEC).orElse(LEGACY_ROOM_ID);
+            customName = input.read("custom_name", ComponentSerialization.CODEC).orElse(null);
         }
 
         @Override
         protected void saveAdditional(ValueOutput output) {
             super.saveAdditional(output);
-            if (roomId != null) {
-                output.store("room_id", UUIDUtil.STRING_CODEC, roomId);
+            output.store("room_id", UUIDUtil.STRING_CODEC, roomId);
+            if (customName != null) {
+                output.store("custom_name", ComponentSerialization.CODEC, customName);
             }
         }
     }

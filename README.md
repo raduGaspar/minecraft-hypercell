@@ -16,18 +16,21 @@ The room has an 8 × 8 floor, five blocks of headroom, a bedrock walking surface
 and barrier walls and ceiling. The shell and exit reject ordinary player block
 breaking, including in Creative. Operator commands retain their normal powers.
 
-Each newly placed doorway gets a UUID and opens its own room. The room is built
-on first use. All rooms share one void dimension, and the world saves the
-mapping from each UUID to its room's coordinates. To inspect a new doorway's
-UUID, run `/data get block <x> <y> <z> room_id` with commands enabled.
+Each fresh doorway gets a UUID on placement, and its room is built on first
+use. To move an entrance, empty both hands, then crouch and right-click to pick
+it up, then place that same item elsewhere. It opens the same room with its
+contents intact. The exit inside remains fixed.
 
-Doorways already placed in a demo save still open the original shared room at
-its original coordinates, with its contents intact. Leave those doorways in
-place to keep using the original room. Any additional doorway you place opens
-a separate room.
+You can rename a doorway in an anvil before placing it or after picking it up.
+The name stays with the doorway through placement and pickup. The UUID keeps
+the room linked even when you change the name. To inspect the UUID of a placed
+doorway, run `/data get block <x> <y> <z> room_id` with commands enabled.
+
+Existing doors keep their rooms, including the original demo doorway. That
+doorway can now be moved using the same crouch and right-click interaction.
 
 Run `./gradlew.bat build` to build the mod jar in `build/libs/`. Fabric API
 is required when installing the jar outside the development client.
 
-Run `./gradlew.bat runClientGameTest` to verify survival movement, Creative
-floor protection, return trips, separate rooms, and routing after save and reload.
+Run `./gradlew.bat runClientGameTest` to verify room isolation, save and reload,
+anvil renaming, and moving doorways.
