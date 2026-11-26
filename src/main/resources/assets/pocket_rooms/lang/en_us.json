@@ -1,5 +1,6 @@
 {
   "block.pocket_rooms.doorway": "Pocket Room Doorway",
+  "item.pocket_rooms.doorway": "Pocket Room Doorway",
   "message.pocket_rooms.entered": "Right-click the doorway inside to return.",
   "message.pocket_rooms.missing_room": "The Pocket Rooms dimension is unavailable.",
   "message.pocket_rooms.blocked_arrival": "The Pocket Rooms landing area is blocked.",

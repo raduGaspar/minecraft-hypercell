@@ -13,6 +13,7 @@ import net.fabricmc.fabric.api.attachment.v1.AttachmentType;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.loot.v3.LootTableEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.fabric.api.object.builder.v1.block.entity.FabricBlockEntityTypeBuilder;
 import net.fabricmc.fabric.api.transfer.v1.item.ItemStorage;
@@ -60,6 +61,10 @@ import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
+import net.minecraft.world.level.storage.loot.LootPool;
+import net.minecraft.world.level.storage.loot.entries.LootItem;
+import net.minecraft.world.level.storage.loot.predicates.LootItemKilledByPlayerCondition;
+import net.minecraft.world.level.storage.loot.predicates.LootItemRandomChanceCondition;
 import net.minecraft.world.level.portal.TeleportTransition;
 import net.minecraft.world.level.storage.ValueInput;
 import net.minecraft.world.level.storage.ValueOutput;
@@ -124,6 +129,15 @@ public final class PocketRooms implements ModInitializer {
         Registry.register(BuiltInRegistries.DATA_COMPONENT_TYPE, id("gateway_token"), GATEWAY_TOKEN);
         var itemKey = ResourceKey.create(Registries.ITEM, DOORWAY_ID);
         Registry.register(BuiltInRegistries.ITEM, itemKey, new DoorwayItem(new Item.Properties().setId(itemKey)));
+        var wardenLoot = EntityTypes.WARDEN.getDefaultLootTable().orElseThrow();
+        LootTableEvents.MODIFY.register((key, table, source, registries) -> {
+            if (source.isBuiltin() && key.equals(wardenLoot)) {
+                table.withPool(LootPool.lootPool()
+                    .when(LootItemKilledByPlayerCondition.killedByPlayer())
+                    .when(LootItemRandomChanceCondition.randomChance(0.05F))
+                    .add(LootItem.lootTableItem(DOORWAY)));
+            }
+        });
         RoomItemTransfer.register();
         ItemStorage.SIDED.registerForBlockEntities((entity, side) ->
             entity instanceof DoorwayEntity doorway ? findItemStorage(doorway, side) : null, DOORWAY_ENTITY);

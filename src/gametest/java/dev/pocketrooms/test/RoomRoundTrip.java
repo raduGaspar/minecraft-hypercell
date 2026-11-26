@@ -12,15 +12,21 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
+import net.minecraft.util.RandomSource;
 import net.minecraft.world.Container;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Pose;
+import net.minecraft.world.entity.EntitySpawnReason;
+import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.inventory.AnvilMenu;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.storage.loot.LootParams;
+import net.minecraft.world.level.storage.loot.parameters.LootContextParamSets;
+import net.minecraft.world.level.storage.loot.parameters.LootContextParams;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import org.slf4j.LoggerFactory;
@@ -47,6 +53,7 @@ public final class RoomRoundTrip implements FabricClientGameTest {
         try (var world = context.worldBuilder().create()) {
             save = world.getWorldSave();
             var server = world.getServer();
+            verifyWardenLoot(server);
             try {
                 server.runCommand("fill -2 200 -2 8 200 5 minecraft:stone");
                 server.runCommand("setblock 0 201 3 pocket_rooms:doorway");
@@ -153,6 +160,45 @@ public final class RoomRoundTrip implements FabricClientGameTest {
         }
         verifyLegacyLayout(context);
         LoggerFactory.getLogger(RoomRoundTrip.class).info("Pocket Rooms isolation, save/reload, relocation, and nested doorways passed");
+    }
+
+    private static void verifyWardenLoot(TestServerContext server) {
+        server.runOnServer(game -> {
+            var level = game.overworld();
+            var player = game.getPlayerList().getPlayers().getFirst();
+            var warden = EntityTypes.WARDEN.create(level, EntitySpawnReason.COMMAND);
+            var loot = game.reloadableRegistries().getLootTable(EntityTypes.WARDEN.getDefaultLootTable().orElseThrow());
+            var natural = new LootParams.Builder(level)
+                .withParameter(LootContextParams.THIS_ENTITY, warden)
+                .withParameter(LootContextParams.ORIGIN, warden.position())
+                .withParameter(LootContextParams.DAMAGE_SOURCE, level.damageSources().generic())
+                .create(LootContextParamSets.ENTITY);
+            var playerKill = new LootParams.Builder(level)
+                .withParameter(LootContextParams.THIS_ENTITY, warden)
+                .withParameter(LootContextParams.ORIGIN, warden.position())
+                .withParameter(LootContextParams.DAMAGE_SOURCE, level.damageSources().playerAttack(player))
+                .withParameter(LootContextParams.LAST_DAMAGE_PLAYER, player)
+                .create(LootContextParamSets.ENTITY);
+            var random = RandomSource.create(2744L);
+            var naturalRandom = RandomSource.create(2744L);
+            int doorways = 0;
+            for (int i = 0; i < 1024; i++) {
+                var drops = loot.getRandomItems(playerKill, random);
+                if (drops.stream().noneMatch(stack -> stack.is(Items.SCULK_CATALYST))) {
+                    throw new AssertionError("Warden lost its normal loot");
+                }
+                doorways += drops.stream().filter(stack -> BuiltInRegistries.ITEM.getKey(stack.getItem()).equals(DOORWAY))
+                    .mapToInt(stack -> stack.getCount()).sum();
+                if (loot.getRandomItems(natural, naturalRandom).stream()
+                    .anyMatch(stack -> BuiltInRegistries.ITEM.getKey(stack.getItem()).equals(DOORWAY))) {
+                    throw new AssertionError("Warden dropped a doorway without player kill credit");
+                }
+            }
+            if (doorways < 30 || doorways > 80) {
+                throw new AssertionError("Expected about 51 doorways from 1024 player kills, got " + doorways);
+            }
+            LoggerFactory.getLogger(RoomRoundTrip.class).info("Pocket Rooms Warden loot passed with {} doorways in 1024 player rolls", doorways);
+        });
     }
 
     private static void verifyTightRoomLandings(ClientGameTestContext context, TestServerContext server) {

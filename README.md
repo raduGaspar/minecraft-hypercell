@@ -6,6 +6,10 @@ From this directory, run `./gradlew.bat runClient` on Windows or
 `sh ./gradlew runClient` on macOS/Linux. The development client uses this
 project's `run/` directory and its own saves.
 
+In survival, a Warden kill credited to a player has a 5% chance to drop one
+Pocket Room Doorway in addition to the usual loot. Looting leaves the chance
+at 5%.
+
 1. Create a test world with commands enabled.
 2. Run `/pocketrooms give_gateway` and place the doorway on level ground.
 3. Right-click the doorway with an empty hand to enter the room.
