@@ -11,6 +11,14 @@ dependencies {
     implementation 'net.fabricmc.fabric-api:fabric-api:0.166.2+26.3'
 }
 
+fabricApi {
+    configureTests {
+        createSourceSet = true
+        modId = 'pocket_rooms_test'
+        enableGameTests = false
+    }
+}
+
 tasks.withType(JavaCompile).configureEach {
     options.release = 25
 }

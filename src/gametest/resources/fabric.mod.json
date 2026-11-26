@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "pocket_rooms_test",
+  "version": "0.1.0",
+  "name": "Pocket Rooms Game Test",
+  "environment": "client",
+  "entrypoints": {
+    "fabric-client-gametest": ["dev.pocketrooms.test.RoomRoundTrip"]
+  }
+}

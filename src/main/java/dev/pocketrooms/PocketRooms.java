@@ -1,12 +1,18 @@
 package dev.pocketrooms;
 
+import com.mojang.serialization.Codec;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.UUID;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.attachment.v1.AttachmentRegistry;
 import net.fabricmc.fabric.api.attachment.v1.AttachmentType;
 import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
+import net.fabricmc.fabric.api.object.builder.v1.block.entity.FabricBlockEntityTypeBuilder;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.GlobalPos;
 import net.minecraft.core.Registry;
+import net.minecraft.core.UUIDUtil;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
@@ -23,9 +29,14 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.EntityBlock;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.portal.TeleportTransition;
+import net.minecraft.world.level.storage.ValueInput;
+import net.minecraft.world.level.storage.ValueOutput;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 
@@ -37,35 +48,55 @@ public final class PocketRooms implements ModInitializer {
     private static final int WIDTH = 8;
     private static final int HEIGHT = 5;
     private static final int FLOOR_Y = 64;
+    private static final int SLOT_SPACING = 32;
+    private static final int GRID_WIDTH = 1024;
     private static final BlockPos ARRIVAL = new BlockPos(4, FLOOR_Y + 1, 5);
     private static final BlockPos EXIT = new BlockPos(4, FLOOR_Y + 1, 2);
 
     private static final AttachmentType<GlobalPos> RETURN_POINT =
         AttachmentRegistry.createPersistent(id("return_point"), GlobalPos.CODEC);
+    private static final AttachmentType<Map<UUID, Integer>> ROOM_SLOTS =
+        AttachmentRegistry.createPersistent(id("room_slots"), Codec.unboundedMap(UUIDUtil.STRING_CODEC, Codec.INT));
     private static final Block DOORWAY = new DoorwayBlock(
         BlockBehaviour.Properties.of().setId(DOORWAY_KEY).strength(-1.0F, 3_600_000.0F).noLootTable()
     );
+    private static final BlockEntityType<DoorwayEntity> DOORWAY_ENTITY =
+        FabricBlockEntityTypeBuilder.create(DoorwayEntity::new, DOORWAY).build();
 
     @Override
     public void onInitialize() {
         Registry.register(BuiltInRegistries.BLOCK, DOORWAY_KEY, DOORWAY);
+        Registry.register(BuiltInRegistries.BLOCK_ENTITY_TYPE, DOORWAY_ID, DOORWAY_ENTITY);
         var itemKey = ResourceKey.create(Registries.ITEM, DOORWAY_ID);
         Registry.register(BuiltInRegistries.ITEM, itemKey, new BlockItem(DOORWAY, new Item.Properties().setId(itemKey)));
         PlayerBlockBreakEvents.BEFORE.register((level, player, pos, state, entity) ->
-            !level.dimension().equals(ROOMS) || !isRoomInfrastructure(pos));
+            !level.dimension().equals(ROOMS) || !isRoomInfrastructure(level, pos));
     }
 
     private static Identifier id(String path) {
         return Identifier.fromNamespaceAndPath("pocket_rooms", path);
     }
 
-    private static boolean isRoomInfrastructure(BlockPos pos) {
-        return pos.equals(EXIT) || (
-            pos.getX() >= 0 && pos.getX() <= WIDTH + 1
-            && pos.getZ() >= 0 && pos.getZ() <= WIDTH + 1
-            && pos.getY() >= FLOOR_Y && pos.getY() <= FLOOR_Y + HEIGHT + 1
-            && isBoundary(pos)
+    private static boolean isRoomInfrastructure(Level level, BlockPos pos) {
+        int column = Math.floorDiv(pos.getX(), SLOT_SPACING);
+        int row = Math.floorDiv(pos.getZ(), SLOT_SPACING);
+        if (column < 0 || column >= GRID_WIDTH || row < 0 || row >= GRID_WIDTH) {
+            return false;
+        }
+        int slot = row * GRID_WIDTH + column;
+        if (slot > level.getAttachedOrElse(ROOM_SLOTS, Map.of()).size()) {
+            return false;
+        }
+        BlockPos local = pos.subtract(roomCorner(slot));
+        return local.equals(EXIT) || (
+            local.getX() <= WIDTH + 1 && local.getZ() <= WIDTH + 1
+            && local.getY() >= FLOOR_Y && local.getY() <= FLOOR_Y + HEIGHT + 1
+            && isBoundary(local)
         );
+    }
+
+    private static BlockPos roomCorner(int slot) {
+        return new BlockPos(slot % GRID_WIDTH * SLOT_SPACING, 0, slot / GRID_WIDTH * SLOT_SPACING);
     }
 
     private static boolean isBoundary(BlockPos pos) {
@@ -74,8 +105,9 @@ public final class PocketRooms implements ModInitializer {
             || pos.getZ() == 0 || pos.getZ() == WIDTH + 1;
     }
 
-    private static void prepareRoom(ServerLevel room) {
-        if (room.getBlockState(EXIT).is(DOORWAY)) {
+    private static void prepareRoom(ServerLevel room, BlockPos corner) {
+        BlockPos exit = corner.offset(EXIT);
+        if (room.getBlockState(exit).is(DOORWAY)) {
             return;
         }
 
@@ -85,15 +117,15 @@ public final class PocketRooms implements ModInitializer {
                 Block block = Blocks.BARRIER;
                 if (pos.getY() == FLOOR_Y && pos.getX() > 0 && pos.getX() <= WIDTH
                     && pos.getZ() > 0 && pos.getZ() <= WIDTH) {
-                    block = Blocks.POLISHED_DEEPSLATE;
+                    block = Blocks.BEDROCK;
                 }
-                room.setBlock(pos, block.defaultBlockState(), Block.UPDATE_CLIENTS);
+                room.setBlock(corner.offset(pos), block.defaultBlockState(), Block.UPDATE_CLIENTS);
             }
         }
-        room.setBlock(EXIT, DOORWAY.defaultBlockState(), Block.UPDATE_CLIENTS);
+        room.setBlock(exit, DOORWAY.defaultBlockState(), Block.UPDATE_CLIENTS);
     }
 
-    private static void enter(ServerPlayer player) {
+    private static void enter(ServerPlayer player, BlockPos doorway) {
         ServerLevel origin = player.level();
         ServerLevel room = origin.getServer().getLevel(ROOMS);
         if (room == null) {
@@ -101,8 +133,26 @@ public final class PocketRooms implements ModInitializer {
             return;
         }
 
-        prepareRoom(room);
-        Vec3 landing = DismountHelper.findSafeDismountLocation(EntityTypes.PLAYER, room, ARRIVAL, true);
+        // Doorways saved by the demo have no block entity and share the original room in slot zero.
+        int slot = 0;
+        if (origin.getBlockEntity(doorway) instanceof DoorwayEntity entry && entry.roomId != null) {
+            Map<UUID, Integer> slots = room.getAttachedOrElse(ROOM_SLOTS, Map.of());
+            slot = slots.getOrDefault(entry.roomId, 0);
+            if (slot == 0) {
+                slot = slots.size() + 1;
+                if (slot >= GRID_WIDTH * GRID_WIDTH) {
+                    player.sendOverlayMessage(Component.translatable("message.pocket_rooms.no_slots"));
+                    return;
+                }
+                var updatedSlots = new HashMap<>(slots);
+                updatedSlots.put(entry.roomId, slot);
+                room.setAttached(ROOM_SLOTS, Map.copyOf(updatedSlots));
+            }
+        }
+
+        BlockPos corner = roomCorner(slot);
+        prepareRoom(room, corner);
+        Vec3 landing = DismountHelper.findSafeDismountLocation(EntityTypes.PLAYER, room, corner.offset(ARRIVAL), true);
         if (landing == null) {
             player.sendOverlayMessage(Component.translatable("message.pocket_rooms.blocked_arrival"));
             return;
@@ -116,9 +166,7 @@ public final class PocketRooms implements ModInitializer {
 
     private static void exit(ServerPlayer player) {
         GlobalPos returnPoint = player.getAttached(RETURN_POINT);
-        TeleportTransition destination = TeleportTransition.createDefault(
-            player, TeleportTransition.PLACE_PORTAL_TICKET
-        );
+        TeleportTransition destination = null;
         if (returnPoint != null) {
             ServerLevel origin = player.level().getServer().getLevel(returnPoint.dimension());
             if (origin != null) {
@@ -127,6 +175,9 @@ public final class PocketRooms implements ModInitializer {
                     destination = transition(origin, landing, player.getYRot(), player.getXRot());
                 }
             }
+        }
+        if (destination == null) {
+            destination = TeleportTransition.createDefault(player, TeleportTransition.PLACE_PORTAL_TICKET);
         }
         if (player.teleport(destination) != null) {
             player.removeAttached(RETURN_POINT);
@@ -137,9 +188,25 @@ public final class PocketRooms implements ModInitializer {
         return new TeleportTransition(level, position, Vec3.ZERO, yaw, pitch, TeleportTransition.PLACE_PORTAL_TICKET);
     }
 
-    private static final class DoorwayBlock extends Block {
+    private static final class DoorwayBlock extends Block implements EntityBlock {
         private DoorwayBlock(Properties properties) {
             super(properties);
+        }
+
+        @Override
+        public BlockEntity newBlockEntity(BlockPos pos, BlockState state) {
+            return new DoorwayEntity(pos, state);
+        }
+
+        @Override
+        protected void onPlace(BlockState state, Level level, BlockPos pos, BlockState previousState, boolean movedByPiston) {
+            super.onPlace(state, level, pos, previousState, movedByPiston);
+            if (level instanceof ServerLevel && !level.dimension().equals(ROOMS) && !previousState.is(this)) {
+                // Loading an old chunk does not call onPlace, so only newly placed entrances get an ID.
+                var entry = new DoorwayEntity(pos, state);
+                entry.roomId = UUID.randomUUID();
+                level.setBlockEntity(entry);
+            }
         }
 
         @Override
@@ -148,10 +215,32 @@ public final class PocketRooms implements ModInitializer {
                 if (level.dimension().equals(ROOMS)) {
                     exit(serverPlayer);
                 } else {
-                    enter(serverPlayer);
+                    enter(serverPlayer, pos);
                 }
             }
             return InteractionResult.SUCCESS;
+        }
+    }
+
+    private static final class DoorwayEntity extends BlockEntity {
+        private UUID roomId;
+
+        private DoorwayEntity(BlockPos pos, BlockState state) {
+            super(DOORWAY_ENTITY, pos, state);
+        }
+
+        @Override
+        protected void loadAdditional(ValueInput input) {
+            super.loadAdditional(input);
+            roomId = input.read("room_id", UUIDUtil.STRING_CODEC).orElse(null);
+        }
+
+        @Override
+        protected void saveAdditional(ValueOutput output) {
+            super.saveAdditional(output);
+            if (roomId != null) {
+                output.store("room_id", UUIDUtil.STRING_CODEC, roomId);
+            }
         }
     }
 }
