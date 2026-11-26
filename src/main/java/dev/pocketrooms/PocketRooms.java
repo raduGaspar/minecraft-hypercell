@@ -5,13 +5,18 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.attachment.v1.AttachmentRegistry;
 import net.fabricmc.fabric.api.attachment.v1.AttachmentType;
+import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
 import net.fabricmc.fabric.api.object.builder.v1.block.entity.FabricBlockEntityTypeBuilder;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.Commands;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.GlobalPos;
 import net.minecraft.core.Registry;
 import net.minecraft.core.UUIDUtil;
@@ -46,6 +51,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.portal.TeleportTransition;
 import net.minecraft.world.level.storage.ValueInput;
 import net.minecraft.world.level.storage.ValueOutput;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 
@@ -74,10 +80,14 @@ public final class PocketRooms implements ModInitializer {
         AttachmentRegistry.createPersistent(id("last_legacy_slot"), Codec.INT);
     private static final AttachmentType<Map<UUID, BlockPos>> ROOM_GATEWAYS =
         AttachmentRegistry.createPersistent(id("room_gateways"), Codec.unboundedMap(UUIDUtil.STRING_CODEC, BlockPos.CODEC));
+    private static final AttachmentType<Map<UUID, UUID>> GATEWAY_TOKENS =
+        AttachmentRegistry.createPersistent(id("gateway_tokens"), Codec.unboundedMap(UUIDUtil.STRING_CODEC, UUIDUtil.STRING_CODEC));
     private static final DataComponentType<UUID> ROOM_ID = DataComponentType.<UUID>builder()
         .persistent(UUIDUtil.STRING_CODEC).networkSynchronized(UUIDUtil.STREAM_CODEC).build();
     private static final DataComponentType<Boolean> ROOM_GATEWAY = DataComponentType.<Boolean>builder()
         .persistent(Codec.BOOL).build();
+    private static final DataComponentType<UUID> GATEWAY_TOKEN = DataComponentType.<UUID>builder()
+        .persistent(UUIDUtil.STRING_CODEC).networkSynchronized(UUIDUtil.STREAM_CODEC).build();
     private static final Block DOORWAY = new DoorwayBlock(
         BlockBehaviour.Properties.of().setId(DOORWAY_KEY).strength(2.0F, 3_600_000.0F).requiresCorrectToolForDrops().noLootTable()
     );
@@ -90,6 +100,7 @@ public final class PocketRooms implements ModInitializer {
         Registry.register(BuiltInRegistries.BLOCK_ENTITY_TYPE, DOORWAY_ID, DOORWAY_ENTITY);
         Registry.register(BuiltInRegistries.DATA_COMPONENT_TYPE, id("room_id"), ROOM_ID);
         Registry.register(BuiltInRegistries.DATA_COMPONENT_TYPE, id("room_gateway"), ROOM_GATEWAY);
+        Registry.register(BuiltInRegistries.DATA_COMPONENT_TYPE, id("gateway_token"), GATEWAY_TOKEN);
         var itemKey = ResourceKey.create(Registries.ITEM, DOORWAY_ID);
         Registry.register(BuiltInRegistries.ITEM, itemKey, new DoorwayItem(new Item.Properties().setId(itemKey)));
         PlayerBlockBreakEvents.BEFORE.register((level, player, pos, state, entity) ->
@@ -99,6 +110,20 @@ public final class PocketRooms implements ModInitializer {
                 dropDoorway(level, pos, entity);
             }
         });
+        CommandRegistrationCallback.EVENT.register((dispatcher, registries, environment) ->
+            dispatcher.register(Commands.literal("pocketrooms")
+                .then(Commands.literal("exit").executes(context -> {
+                    var source = context.getSource();
+                    var player = source.getPlayerOrException();
+                    if (!player.level().dimension().equals(ROOMS)) {
+                        source.sendFailure(Component.translatable("message.pocket_rooms.inside_only"));
+                        return 0;
+                    }
+                    exit(player);
+                    return 1;
+                }))
+                .then(Commands.literal("recover_gateway").executes(context ->
+                    recoverGateway(context.getSource(), context.getSource().getPlayerOrException())))));
     }
 
     private static void dropDoorway(Level level, BlockPos pos, BlockEntity entity) {
@@ -108,6 +133,7 @@ public final class PocketRooms implements ModInitializer {
             saveGatewayPosition(level, roomId, pos);
             stack.set(ROOM_ID, roomId);
             stack.set(ROOM_GATEWAY, true);
+            stack.set(GATEWAY_TOKEN, renewGatewayToken(level, roomId));
         } else if (entity instanceof DoorwayEntity entry) {
             stack.set(ROOM_ID, entry.roomId);
             stack.set(DataComponents.CUSTOM_NAME, entry.customName);
@@ -243,6 +269,64 @@ public final class PocketRooms implements ModInitializer {
         level.setAttached(ROOM_GATEWAYS, Map.copyOf(gateways));
     }
 
+    private static UUID renewGatewayToken(Level level, UUID roomId) {
+        UUID token = UUID.randomUUID();
+        var tokens = new HashMap<>(level.getAttachedOrElse(GATEWAY_TOKENS, Map.of()));
+        tokens.put(roomId, token);
+        level.setAttached(GATEWAY_TOKENS, Map.copyOf(tokens));
+        return token;
+    }
+
+    private static int recoverGateway(CommandSourceStack source, ServerPlayer player) {
+        ServerLevel room = player.level();
+        BlockPos playerPos = player.blockPosition();
+        int slot = roomSlotAt(room, playerPos);
+        if (slot < 0 || !isRoomInterior(room, slot, playerPos)) {
+            source.sendFailure(Component.translatable("message.pocket_rooms.inside_only"));
+            return 0;
+        }
+
+        UUID roomId = roomIdAt(room, slot);
+        BlockPos corner = roomCorner(room, slot);
+        BlockPos oldPos = room.getAttachedOrElse(ROOM_GATEWAYS, Map.of()).getOrDefault(roomId, corner.offset(EXIT));
+        if (room.getBlockState(oldPos).is(DOORWAY) && isRoomExit(room, oldPos, room.getBlockEntity(oldPos))) {
+            source.sendFailure(Component.translatable("message.pocket_rooms.gateway_exists", oldPos.toShortString()));
+            return 0;
+        }
+
+        BlockPos replacement = findGatewaySpace(room, slot, corner);
+        if (replacement == null || !room.setBlock(replacement, DOORWAY.defaultBlockState(), Block.UPDATE_ALL)) {
+            source.sendFailure(Component.translatable("message.pocket_rooms.gateway_no_space"));
+            return 0;
+        }
+        setGateway(room, roomId, replacement);
+        renewGatewayToken(room, roomId);
+        source.sendSuccess(() -> Component.translatable("message.pocket_rooms.gateway_restored", replacement.toShortString()), false);
+        return 1;
+    }
+
+    private static BlockPos findGatewaySpace(ServerLevel room, int slot, BlockPos corner) {
+        BlockPos original = corner.offset(EXIT);
+        if (canRestoreGatewayAt(room, original)) {
+            return original;
+        }
+        boolean legacy = slot <= lastLegacySlot(room);
+        int width = legacy ? LEGACY_WIDTH : ROOM_SIZE;
+        int height = legacy ? LEGACY_HEIGHT : ROOM_SIZE;
+        for (BlockPos pos : BlockPos.betweenClosed(corner.offset(1, FLOOR_Y + 1, 1),
+            corner.offset(width - 2, FLOOR_Y + height - 2, width - 2))) {
+            if (canRestoreGatewayAt(room, pos)) {
+                return pos.immutable();
+            }
+        }
+        return null;
+    }
+
+    private static boolean canRestoreGatewayAt(ServerLevel room, BlockPos pos) {
+        return room.isEmptyBlock(pos) && room.getBlockState(pos.below()).isFaceSturdy(room, pos.below(), Direction.UP)
+            && room.getEntitiesOfClass(Player.class, new AABB(pos)).isEmpty();
+    }
+
     private static void enter(ServerPlayer player, BlockPos doorway) {
         ServerLevel origin = player.level();
         ServerLevel room = origin.getServer().getLevel(ROOMS);
@@ -363,8 +447,7 @@ public final class PocketRooms implements ModInitializer {
                 int slot = roomSlotAt(level, pos);
                 BlockPos oldPos = roomId == null ? null : level.getAttachedOrElse(ROOM_GATEWAYS, Map.of()).get(roomId);
                 if (slot < 0 || !roomIdAt(level, slot).equals(roomId) || oldPos == null
-                    || pos.getY() <= FLOOR_Y
-                    || pos.getY() >= FLOOR_Y + (slot <= lastLegacySlot(level) ? LEGACY_HEIGHT : ROOM_SIZE) - 1
+                    || !Objects.equals(stack.get(GATEWAY_TOKEN), level.getAttachedOrElse(GATEWAY_TOKENS, Map.of()).get(roomId))
                     || !isRoomInterior(level, slot, pos)
                     || level.getBlockEntity(oldPos) instanceof DoorwayEntity existing && existing.gateway) {
                     return null;
@@ -375,9 +458,12 @@ public final class PocketRooms implements ModInitializer {
     }
 
     private static boolean isRoomInterior(Level level, int slot, BlockPos pos) {
-        int width = slot <= lastLegacySlot(level) ? LEGACY_WIDTH : ROOM_SIZE;
+        boolean legacy = slot <= lastLegacySlot(level);
+        int width = legacy ? LEGACY_WIDTH : ROOM_SIZE;
+        int height = legacy ? LEGACY_HEIGHT : ROOM_SIZE;
         BlockPos local = pos.subtract(roomCorner(level, slot));
-        return local.getX() > 0 && local.getX() < width - 1 && local.getZ() > 0 && local.getZ() < width - 1;
+        return local.getX() > 0 && local.getX() < width - 1 && local.getZ() > 0 && local.getZ() < width - 1
+            && local.getY() > FLOOR_Y && local.getY() < FLOOR_Y + height - 1;
     }
 
     private static final class DoorwayBlock extends Block implements EntityBlock {

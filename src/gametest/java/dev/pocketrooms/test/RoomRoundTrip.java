@@ -136,9 +136,29 @@ public final class RoomRoundTrip implements FabricClientGameTest {
             placeHeldDoorway(context, server, MOVED_LEGACY_DOORWAY);
             context.waitFor(client -> client.player.getMainHandItem().isEmpty());
             visitRoom(context, server, MOVED_LEGACY_DOORWAY, 0, Blocks.DIAMOND_BLOCK, false);
+            recoverLostGateway(context, server);
         }
         verifyLegacyLayout(context);
         LoggerFactory.getLogger(RoomRoundTrip.class).info("Pocket Rooms isolation, save/reload, relocation, and nested doorways passed");
+    }
+
+    private static void recoverLostGateway(ClientGameTestContext context, TestServerContext server) {
+        BlockPos outside = teleportToEntrance(context, server, MOVED_LEGACY_DOORWAY, 0);
+        rightClickBlock(context, MOVED_LEGACY_DOORWAY);
+        waitForPosition(context, ROOM, ARRIVAL_FLOOR.above());
+        mineDoorway(context, server, MOVED_GATEWAY);
+        server.runCommand("clear @a pocket_rooms:doorway");
+        context.waitFor(client -> client.player.getMainHandItem().isEmpty());
+
+        context.runOnClient(client -> client.player.connection.sendCommand("pocketrooms exit"));
+        waitForPosition(context, Level.OVERWORLD.identifier(), outside);
+        rightClickBlock(context, MOVED_LEGACY_DOORWAY);
+        waitForPosition(context, ROOM, ARRIVAL_FLOOR.above());
+        context.runOnClient(client -> client.player.connection.sendCommand("pocketrooms recover_gateway"));
+        context.waitFor(client -> BuiltInRegistries.BLOCK.getKey(client.level.getBlockState(INNER_DOORWAY).getBlock()).equals(DOORWAY));
+        context.waitFor(client -> client.level.getBlockState(MARKER).is(Blocks.DIAMOND_BLOCK));
+        rightClickBlock(context, INNER_DOORWAY);
+        waitForPosition(context, Level.OVERWORLD.identifier(), outside);
     }
 
     private static void verifyLegacyLayout(ClientGameTestContext context) {

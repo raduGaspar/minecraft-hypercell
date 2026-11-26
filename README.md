@@ -22,6 +22,11 @@ drops, and place that item elsewhere. It opens the same room with its contents
 intact. You can also mine the gateway inside a room with a pickaxe and place
 it anywhere inside that same room. It still acts as the room's exit.
 
+If the room-side gateway is lost, use `/pocketrooms recover_gateway` inside
+the room. It places a replacement in a clear spot without overwriting your
+build. `/pocketrooms exit` also returns you along your entry path. Both
+commands are available to regular players.
+
 Entrances also work inside other rooms. The built-in exit in the inner room
 returns you to the room you just came from. Mine and move a doorway between
 rooms and the Overworld to keep using the same linked room.

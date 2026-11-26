@@ -3,5 +3,9 @@
   "message.pocket_rooms.entered": "Right-click the doorway inside to return.",
   "message.pocket_rooms.missing_room": "The Pocket Rooms dimension is unavailable.",
   "message.pocket_rooms.blocked_arrival": "The Pocket Rooms landing area is blocked.",
-  "message.pocket_rooms.no_slots": "There is no space for another pocket room."
+  "message.pocket_rooms.no_slots": "There is no space for another pocket room.",
+  "message.pocket_rooms.inside_only": "Use this command from inside a pocket room.",
+  "message.pocket_rooms.gateway_exists": "This room already has a gateway at %s.",
+  "message.pocket_rooms.gateway_no_space": "There is no clear space for a replacement gateway. You can still use /pocketrooms exit.",
+  "message.pocket_rooms.gateway_restored": "Room gateway restored at %s."
 }
