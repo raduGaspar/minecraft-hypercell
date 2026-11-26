@@ -35,11 +35,14 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.ItemTags;
+import net.minecraft.util.Continuation;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Pose;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.vehicle.DismountHelper;
 import net.minecraft.world.item.BlockItem;
@@ -78,6 +81,7 @@ public final class PocketRooms implements ModInitializer {
     private static final int GRID_WIDTH = 1024;
     private static final BlockPos ARRIVAL = new BlockPos(4, FLOOR_Y + 1, 5);
     private static final BlockPos EXIT = new BlockPos(4, FLOOR_Y + 1, 2);
+    private static final List<Pose> LANDING_POSES = List.of(Pose.STANDING, Pose.CROUCHING, Pose.SWIMMING);
 
     private static final AttachmentType<GlobalPos> RETURN_POINT =
         AttachmentRegistry.createPersistent(id("return_point"), GlobalPos.CODEC);
@@ -559,13 +563,14 @@ public final class PocketRooms implements ModInitializer {
         if (origin != room) {
             claimAutomationEntrance(room, origin, entry);
         }
-        Vec3 landing = findRoomLanding(room, slot, corner.offset(ARRIVAL));
+        RoomLanding landing = findRoomLanding(room, slot, player);
         if (landing == null) {
             player.sendOverlayMessage(Component.translatable("message.pocket_rooms.blocked_arrival"));
             return;
         }
         GlobalPos returnPoint = GlobalPos.of(origin.dimension(), player.blockPosition());
-        if (player.teleport(transition(room, landing, 180.0F, 0.0F)) != null) {
+        if (player.teleport(transition(room, landing.position(), 180.0F, 0.0F)) != null) {
+            player.setPose(landing.pose());
             UUID generation = room.getAttached(RESET_GENERATION);
             if (generation != null) {
                 player.setAttached(RESET_GENERATION, generation);
@@ -577,21 +582,55 @@ public final class PocketRooms implements ModInitializer {
         }
     }
 
-    private static Vec3 findRoomLanding(ServerLevel room, int slot, BlockPos arrival) {
-        Vec3 landing = DismountHelper.findSafeDismountLocation(EntityTypes.PLAYER, room, arrival, true);
-        if (landing != null) {
-            return landing;
-        }
-        int width = slot <= lastLegacySlot(room) ? LEGACY_WIDTH : ROOM_SIZE;
+    private record RoomLanding(Vec3 position, Pose pose) {}
+
+    private static RoomLanding findRoomLanding(ServerLevel room, int slot, ServerPlayer player) {
         BlockPos corner = roomCorner(room, slot);
-        for (BlockPos pos : BlockPos.betweenClosed(
-            corner.offset(1, arrival.getY(), 1), corner.offset(width - 2, arrival.getY(), width - 2))) {
-            landing = DismountHelper.findSafeDismountLocation(EntityTypes.PLAYER, room, pos, true);
-            if (landing != null) {
-                return landing;
+        BlockPos arrival = corner.offset(ARRIVAL);
+        if (room.isEmptyBlock(arrival)) {
+            Vec3 position = supportedAirPosition(room, arrival);
+            if (position != null && canLandInPose(room, player, position, Pose.STANDING)) {
+                return new RoomLanding(position, Pose.STANDING);
             }
         }
-        return null;
+        boolean legacy = slot <= lastLegacySlot(room);
+        int width = legacy ? LEGACY_WIDTH : ROOM_SIZE;
+        int height = legacy ? LEGACY_HEIGHT : ROOM_SIZE;
+        BlockPos min = corner.offset(1, FLOOR_Y + 1, 1);
+        BlockPos max = corner.offset(width - 2, FLOOR_Y + height - 2, width - 2);
+        RoomLanding[] best = new RoomLanding[1];
+        room.findBlocksIn(min, max).filterState(BlockState::isAir).forEachUntil((pos, state) -> {
+            Vec3 position = supportedAirPosition(room, pos);
+            if (position != null) {
+                for (Pose pose : LANDING_POSES) {
+                    if (best[0] != null && pose == best[0].pose()) {
+                        break;
+                    }
+                    if (canLandInPose(room, player, position, pose)) {
+                        best[0] = new RoomLanding(position, pose);
+                        return Continuation.abortIf(pose == Pose.STANDING);
+                    }
+                }
+            }
+            return Continuation.CONTINUE;
+        });
+        return best[0];
+    }
+
+    private static Vec3 supportedAirPosition(ServerLevel room, BlockPos pos) {
+        if (EntityTypes.PLAYER.isBlockDangerous(room.getBlockState(pos.below()))) {
+            return null;
+        }
+        double floor = room.getBlockFloorHeight(pos);
+        return DismountHelper.isBlockFloorValid(floor) ? Vec3.upFromBottomCenterOf(pos, floor) : null;
+    }
+
+    private static boolean canLandInPose(ServerLevel room, ServerPlayer player, Vec3 position, Pose pose) {
+        // Minecraft uses the swimming pose for crawling on land.
+        AABB bounds = player.getLocalBoundsForPose(pose).move(position);
+        BlockState head = room.getBlockState(BlockPos.containing(position.x, Math.nextDown(bounds.maxY), position.z));
+        return !head.is(BlockTags.INVALID_SPAWN_INSIDE) && !EntityTypes.PLAYER.isBlockDangerous(head)
+            && DismountHelper.canDismountTo(room, player, bounds);
     }
 
     private static List<GlobalPos> returnPath(ServerPlayer player) {

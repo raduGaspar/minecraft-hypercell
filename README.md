@@ -15,6 +15,8 @@ project's `run/` directory and its own saves.
 New rooms are 16 × 16 × 16 blocks including the protected floor, walls, and
 ceiling. Their 14 × 14 × 14 interiors sit inside shells that meet at chunk
 boundaries. Existing rooms keep their original size and coordinates.
+If the usual landing spot is blocked, the mod searches the whole interior
+for supported air. A one-block opening can be entered in a crawling pose.
 
 Each fresh doorway gets a UUID on placement, and its room is built on first
 use. To move an entrance, mine it with a pickaxe, collect the doorway it

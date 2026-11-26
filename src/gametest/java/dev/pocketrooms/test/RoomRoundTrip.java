@@ -14,6 +14,7 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.Container;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.Pose;
 import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.inventory.AnvilMenu;
 import net.minecraft.world.item.Items;
@@ -148,9 +149,43 @@ public final class RoomRoundTrip implements FabricClientGameTest {
         try (var world = save.open()) {
             verifyBufferedItemsAfterReload(world.getServer());
             verifyTestCommands(context, world.getServer());
+            verifyTightRoomLandings(context, world.getServer());
         }
         verifyLegacyLayout(context);
         LoggerFactory.getLogger(RoomRoundTrip.class).info("Pocket Rooms isolation, save/reload, relocation, and nested doorways passed");
+    }
+
+    private static void verifyTightRoomLandings(ClientGameTestContext context, TestServerContext server) {
+        BlockPos outside = new BlockPos(4, 201, 0);
+        context.runOnClient(client -> client.player.connection.sendCommand("pocketrooms exit"));
+        waitForPosition(context, Level.OVERWORLD.identifier(), outside);
+        server.runCommand("execute in pocket_rooms:rooms run fill 17 65 1 30 78 14 minecraft:stone replace minecraft:air");
+        server.runCommand("execute in pocket_rooms:rooms run fill 24 74 8 24 75 8 minecraft:air");
+
+        BlockPos gap = new BlockPos(24, 74, 8);
+        rightClickBlock(context, SECOND_NEW_DOORWAY);
+        waitForPosition(context, ROOM, gap);
+        context.waitFor(client -> client.player.getPose() == Pose.STANDING);
+        context.runOnClient(client -> client.player.connection.sendCommand("pocketrooms exit"));
+        waitForPosition(context, Level.OVERWORLD.identifier(), outside);
+
+        server.runCommand("execute in pocket_rooms:rooms run setblock 24 75 8 minecraft:stone");
+        rightClickBlock(context, SECOND_NEW_DOORWAY);
+        waitForPosition(context, ROOM, gap);
+        context.waitFor(client -> client.player.getPose() == Pose.SWIMMING);
+        context.runOnClient(client -> client.player.connection.sendCommand("pocketrooms exit"));
+        waitForPosition(context, Level.OVERWORLD.identifier(), outside);
+
+        server.runCommand("execute in pocket_rooms:rooms run setblock 24 74 8 minecraft:stone");
+        rightClickBlock(context, SECOND_NEW_DOORWAY);
+        context.waitTicks(10);
+        server.runOnServer(game -> {
+            var player = game.getPlayerList().getPlayers().getFirst();
+            if (player.level() != game.overworld()) {
+                throw new AssertionError("A room with no air gaps accepted a player");
+            }
+        });
+        LoggerFactory.getLogger(RoomRoundTrip.class).info("Pocket Rooms standing and crawling landings passed");
     }
 
     private static void verifyTestCommands(ClientGameTestContext context, TestServerContext server) {
