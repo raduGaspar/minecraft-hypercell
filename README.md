@@ -12,14 +12,15 @@ project's `run/` directory and its own saves.
 4. Right-click the doorway inside to return to where you entered. If the saved
    spot is unavailable or unsafe, the exit uses the world's spawn point.
 
-The room has an 8 × 8 floor, five blocks of headroom, a bedrock walking surface,
-and barrier walls and ceiling. The shell and exit reject ordinary player block
-breaking, including in Creative. Operator commands retain their normal powers.
+New rooms are 16 × 16 × 16 blocks including the protected floor, walls, and
+ceiling. Their 14 × 14 × 14 interiors sit inside shells that meet at chunk
+boundaries. Existing rooms keep their original size and coordinates.
 
 Each fresh doorway gets a UUID on placement, and its room is built on first
 use. To move an entrance, mine it with a pickaxe, collect the doorway it
 drops, and place that item elsewhere. It opens the same room with its contents
-intact. The exit inside remains fixed.
+intact. You can also mine the gateway inside a room with a pickaxe and place
+it anywhere inside that same room. It still acts as the room's exit.
 
 Entrances also work inside other rooms. The built-in exit in the inner room
 returns you to the room you just came from. Mine and move a doorway between

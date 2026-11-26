@@ -7,7 +7,9 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.fabricmc.fabric.api.client.gametest.v1.world.TestWorldSave;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.inventory.AnvilMenu;
 import net.minecraft.world.level.Level;
@@ -22,8 +24,11 @@ public final class RoomRoundTrip implements FabricClientGameTest {
     private static final BlockPos SECOND_NEW_DOORWAY = new BlockPos(4, 201, 3);
     private static final BlockPos MOVED_DOORWAY = new BlockPos(6, 201, 3);
     private static final BlockPos MOVED_LEGACY_DOORWAY = new BlockPos(8, 201, 3);
-    private static final BlockPos NESTED_DOORWAY = new BlockPos(70, 65, 5);
+    private static final int FIRST_ROOM = 16;
+    private static final int SECOND_ROOM = 32;
+    private static final BlockPos NESTED_DOORWAY = new BlockPos(SECOND_ROOM + 6, 65, 5);
     private static final BlockPos INNER_DOORWAY = new BlockPos(4, 65, 2);
+    private static final BlockPos MOVED_GATEWAY = new BlockPos(6, 65, 5);
     private static final BlockPos ARRIVAL_FLOOR = new BlockPos(4, 64, 5);
     private static final BlockPos MARKER = new BlockPos(2, 65, 5);
     private static final Identifier ROOM = Identifier.fromNamespaceAndPath("pocket_rooms", "rooms");
@@ -49,7 +54,7 @@ public final class RoomRoundTrip implements FabricClientGameTest {
                     && client.player.level().dimension().identifier().equals(ROOM) && client.player.onGround());
                 context.waitFor(client -> client.level.getBlockState(ARRIVAL_FLOOR).is(Blocks.BEDROCK));
                 context.waitFor(client -> client.level.getBlockState(new BlockPos(0, 65, 5)).is(Blocks.BARRIER)
-                    && client.level.getBlockState(new BlockPos(4, 70, 5)).is(Blocks.BARRIER));
+                    && client.level.getBlockState(new BlockPos(4, 79, 5)).is(Blocks.BARRIER));
                 server.runCommand("execute in pocket_rooms:rooms run setblock 2 65 5 minecraft:diamond_block");
                 context.getInput().lookAt(INNER_DOORWAY);
                 double startZ = context.computeOnClient(client -> client.player.getZ());
@@ -71,28 +76,29 @@ public final class RoomRoundTrip implements FabricClientGameTest {
                     }
                 });
 
-                server.runCommand("give @a minecraft:diamond_pickaxe");
-                context.waitFor(client -> !client.player.getMainHandItem().isEmpty());
-                aimAtBlock(context, INNER_DOORWAY);
-                context.getInput().pressMouse(InputConstants.MOUSE_BUTTON_LEFT);
-                context.waitTicks(10);
-                server.runOnServer(game -> {
-                    var player = game.getPlayerList().getPlayers().getFirst();
-                    if (player.level().getBlockState(INNER_DOORWAY).isAir()) {
-                        throw new AssertionError("Creative broke the room exit");
-                    }
-                });
-                server.runCommand("clear @a");
+                server.runCommand("gamemode survival @a");
+                context.waitFor(client -> !client.player.isCreative());
+                mineDoorway(context, server, INNER_DOORWAY);
+                placeHeldDoorway(context, server, MOVED_GATEWAY);
                 context.waitFor(client -> client.player.getMainHandItem().isEmpty());
 
-                rightClickBlock(context, INNER_DOORWAY);
+                rightClickBlock(context, MOVED_GATEWAY);
                 context.waitFor(client -> client.player != null && client.player.level().dimension().equals(Level.OVERWORLD)
                     && client.player.blockPosition().equals(new BlockPos(0, 201, 0)) && client.player.onGround());
 
                 placeDoorway(context, server, FIRST_NEW_DOORWAY);
                 placeDoorway(context, server, SECOND_NEW_DOORWAY);
-                visitRoom(context, server, FIRST_NEW_DOORWAY, 32, Blocks.AIR, true);
-                visitRoom(context, server, SECOND_NEW_DOORWAY, 64, Blocks.AIR, false);
+                visitRoom(context, server, FIRST_NEW_DOORWAY, FIRST_ROOM, Blocks.AIR, true);
+                visitRoom(context, server, SECOND_NEW_DOORWAY, SECOND_ROOM, Blocks.AIR, false);
+                server.runOnServer(game -> {
+                    for (var room : game.getAllLevels()) {
+                        if (room.dimension().identifier().equals(ROOM)
+                            && (!room.getBlockState(new BlockPos(31, 65, 5)).is(Blocks.BARRIER)
+                                || !room.getBlockState(new BlockPos(32, 65, 5)).is(Blocks.BARRIER))) {
+                            throw new AssertionError("Adjacent room walls should touch at the chunk boundary");
+                        }
+                    }
+                });
             } finally {
                 server.runCommand("clear @a");
             }
@@ -100,8 +106,8 @@ public final class RoomRoundTrip implements FabricClientGameTest {
 
         try (var world = save.open()) {
             var server = world.getServer();
-            visitRoom(context, server, SECOND_NEW_DOORWAY, 64, Blocks.AIR, false);
-            visitRoom(context, server, FIRST_NEW_DOORWAY, 32, Blocks.GOLD_BLOCK, false);
+            visitRoom(context, server, SECOND_NEW_DOORWAY, SECOND_ROOM, Blocks.AIR, false);
+            visitRoom(context, server, FIRST_NEW_DOORWAY, FIRST_ROOM, Blocks.GOLD_BLOCK, false);
             visitRoom(context, server, OUTER_DOORWAY, 0, Blocks.DIAMOND_BLOCK, false);
             server.runCommand("gamemode survival @a");
             context.waitFor(client -> !client.player.isCreative());
@@ -115,7 +121,7 @@ public final class RoomRoundTrip implements FabricClientGameTest {
             context.getInput().holdKey(options -> options.keyShift);
             try {
                 server.waitFor(game -> game.getPlayerList().getPlayers().getFirst().isShiftKeyDown());
-                visitRoom(context, server, MOVED_DOORWAY, 32, Blocks.GOLD_BLOCK, false);
+                visitRoom(context, server, MOVED_DOORWAY, FIRST_ROOM, Blocks.GOLD_BLOCK, false);
             } finally {
                 context.getInput().releaseKey(options -> options.keyShift);
             }
@@ -131,7 +137,38 @@ public final class RoomRoundTrip implements FabricClientGameTest {
             context.waitFor(client -> client.player.getMainHandItem().isEmpty());
             visitRoom(context, server, MOVED_LEGACY_DOORWAY, 0, Blocks.DIAMOND_BLOCK, false);
         }
+        verifyLegacyLayout(context);
         LoggerFactory.getLogger(RoomRoundTrip.class).info("Pocket Rooms isolation, save/reload, relocation, and nested doorways passed");
+    }
+
+    private static void verifyLegacyLayout(ClientGameTestContext context) {
+        try (var world = context.worldBuilder().create()) {
+            var server = world.getServer();
+            var key = ResourceKey.create(Registries.DIMENSION, ROOM);
+            server.runCommand("execute in pocket_rooms:rooms run forceload add 0 0");
+            server.waitFor(game -> game.getLevel(key).isLoaded(ARRIVAL_FLOOR));
+            server.runCommand("execute in pocket_rooms:rooms run fill 1 64 1 8 64 8 minecraft:bedrock");
+            server.runCommand("execute in pocket_rooms:rooms run setblock 4 65 2 pocket_rooms:doorway");
+            server.runCommand("execute in pocket_rooms:rooms run setblock 2 65 5 minecraft:diamond_block");
+            server.runCommand("fill -2 200 -2 4 200 5 minecraft:stone");
+            server.runCommand("setblock 0 201 3 pocket_rooms:doorway");
+            server.runOnServer(game -> game.overworld().removeBlockEntity(OUTER_DOORWAY));
+            server.runCommand("setblock 2 201 3 pocket_rooms:doorway");
+
+            BlockPos outside = teleportToEntrance(context, server, OUTER_DOORWAY, 0);
+            rightClickBlock(context, OUTER_DOORWAY);
+            waitForPosition(context, ROOM, ARRIVAL_FLOOR.above());
+            context.waitFor(client -> client.level.getBlockState(MARKER).is(Blocks.DIAMOND_BLOCK));
+            rightClickBlock(context, INNER_DOORWAY);
+            waitForPosition(context, Level.OVERWORLD.identifier(), outside);
+
+            outside = teleportToEntrance(context, server, FIRST_NEW_DOORWAY, 0);
+            rightClickBlock(context, FIRST_NEW_DOORWAY);
+            waitForPosition(context, ROOM, ARRIVAL_FLOOR.offset(0, 1, -16));
+            context.waitFor(client -> client.level.getBlockState(new BlockPos(4, 79, -11)).is(Blocks.BARRIER));
+            rightClickBlock(context, INNER_DOORWAY.offset(0, 0, -16));
+            waitForPosition(context, Level.OVERWORLD.identifier(), outside);
+        }
     }
 
     private static void placeDoorway(ClientGameTestContext context, TestServerContext server, BlockPos doorway) {
@@ -155,7 +192,8 @@ public final class RoomRoundTrip implements FabricClientGameTest {
     }
 
     private static void mineDoorway(ClientGameTestContext context, TestServerContext server, BlockPos doorway) {
-        teleportToEntrance(context, server, doorway, doorway.getZ() - 3);
+        int approach = doorway.equals(INNER_DOORWAY) ? doorway.getZ() + 3 : doorway.getZ() - 3;
+        teleportToEntrance(context, server, doorway, approach);
         server.runCommand("give @a minecraft:diamond_pickaxe");
         context.waitFor(client -> !client.player.getMainHandItem().isEmpty());
         aimAtBlock(context, doorway);
@@ -171,27 +209,27 @@ public final class RoomRoundTrip implements FabricClientGameTest {
         BlockPos outside = teleportToEntrance(context, server, SECOND_NEW_DOORWAY, 0);
         swapHands(context, true);
         rightClickBlock(context, SECOND_NEW_DOORWAY);
-        waitForPosition(context, ROOM, ARRIVAL_FLOOR.offset(64, 1, 0));
+        waitForPosition(context, ROOM, ARRIVAL_FLOOR.offset(SECOND_ROOM, 1, 0));
         swapHands(context, false);
         placeHeldDoorway(context, server, NESTED_DOORWAY);
         context.waitFor(client -> client.player.getMainHandItem().isEmpty());
 
         BlockPos inside = teleportToEntrance(context, server, NESTED_DOORWAY, 2);
         rightClickBlock(context, NESTED_DOORWAY);
-        waitForPosition(context, ROOM, ARRIVAL_FLOOR.offset(32, 1, 0));
-        context.waitFor(client -> client.level.getBlockState(MARKER.offset(32, 0, 0)).is(Blocks.GOLD_BLOCK));
-        rightClickBlock(context, INNER_DOORWAY.offset(32, 0, 0));
+        waitForPosition(context, ROOM, ARRIVAL_FLOOR.offset(FIRST_ROOM, 1, 0));
+        context.waitFor(client -> client.level.getBlockState(MARKER.offset(FIRST_ROOM, 0, 0)).is(Blocks.GOLD_BLOCK));
+        rightClickBlock(context, INNER_DOORWAY.offset(FIRST_ROOM, 0, 0));
         waitForPosition(context, ROOM, inside);
 
         mineDoorway(context, server, NESTED_DOORWAY);
         context.waitFor(client -> "Farm".equals(client.player.getMainHandItem().getHoverName().getString()));
         swapHands(context, true);
-        rightClickBlock(context, INNER_DOORWAY.offset(64, 0, 0));
+        rightClickBlock(context, INNER_DOORWAY.offset(SECOND_ROOM, 0, 0));
         waitForPosition(context, Level.OVERWORLD.identifier(), outside);
         swapHands(context, false);
         placeHeldDoorway(context, server, MOVED_DOORWAY);
         context.waitFor(client -> client.player.getMainHandItem().isEmpty());
-        visitRoom(context, server, MOVED_DOORWAY, 32, Blocks.GOLD_BLOCK, false);
+        visitRoom(context, server, MOVED_DOORWAY, FIRST_ROOM, Blocks.GOLD_BLOCK, false);
     }
 
     private static void swapHands(ClientGameTestContext context, boolean toOffhand) {
@@ -227,7 +265,7 @@ public final class RoomRoundTrip implements FabricClientGameTest {
                 + (MARKER.getX() + offset) + " 65 5 minecraft:gold_block");
             context.waitFor(client -> client.level.getBlockState(markerPosition).is(Blocks.GOLD_BLOCK));
         }
-        rightClickBlock(context, INNER_DOORWAY.offset(offset, 0, 0));
+        rightClickBlock(context, offset == 0 ? MOVED_GATEWAY : INNER_DOORWAY.offset(offset, 0, 0));
         context.waitFor(client -> client.player.level().dimension().equals(Level.OVERWORLD)
             && client.player.blockPosition().equals(outside) && client.player.onGround());
     }
