@@ -16,14 +16,18 @@ The room has an 8 × 8 floor, five blocks of headroom, a bedrock walking surface
 and barrier walls and ceiling. The shell and exit reject ordinary player block
 breaking, including in Creative. Operator commands retain their normal powers.
 
-All doorways in this prototype open the same demo room. There is no farm capture
-or copying. The custom dimension uses Minecraft's flat generator with no terrain
-layers. Minecraft handles collision and cross-dimension teleportation. The mod
-creates the shell and stores each player's return location using Fabric's
-persistent attachment API.
+Each newly placed doorway gets a UUID and opens its own room. The room is built
+on first use. All rooms share one void dimension, and the world saves the
+mapping from each UUID to its room's coordinates. To inspect a new doorway's
+UUID, run `/data get block <x> <y> <z> room_id` with commands enabled.
+
+Doorways already placed in a demo save still open the original shared room at
+its original coordinates, with its contents intact. Leave those doorways in
+place to keep using the original room. Any additional doorway you place opens
+a separate room.
 
 Run `./gradlew.bat build` to build the mod jar in `build/libs/`. Fabric API
 is required when installing the jar outside the development client.
 
-Run `./gradlew.bat runClientGameTest` to verify the round trip in a fresh
-Minecraft test world, including survival movement and Creative floor protection.
+Run `./gradlew.bat runClientGameTest` to verify survival movement, Creative
+floor protection, return trips, separate rooms, and routing after save and reload.
