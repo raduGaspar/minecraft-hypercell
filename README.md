@@ -7,7 +7,7 @@ From this directory, run `./gradlew.bat runClient` on Windows or
 project's `run/` directory and its own saves.
 
 1. Create a test world with commands enabled.
-2. Run `/give @s pocket_rooms:doorway` and place the doorway on level ground.
+2. Run `/pocketrooms give_gateway` and place the doorway on level ground.
 3. Right-click the doorway with an empty hand to enter the room.
 4. Right-click the doorway inside to return to where you entered. If the saved
    spot is unavailable or unsafe, the exit uses the world's spawn point.
@@ -26,6 +26,14 @@ If the room-side gateway is lost, use `/pocketrooms recover_gateway` inside
 the room. It places a replacement in a clear spot without overwriting your
 build. `/pocketrooms exit` also returns you along your entry path. Both
 commands are available to regular players.
+
+## Resetting a test world
+
+Have everyone leave the pocket rooms, then run `/pocketrooms reset confirm`.
+This clears all room blocks, entities, and buffered items. The Overworld and
+its doorways stay in place. Wait for the reset confirmation, then use any
+outside doorway to create a fresh room. The give and reset commands require
+operator permissions.
 
 ## Hopper automation
 

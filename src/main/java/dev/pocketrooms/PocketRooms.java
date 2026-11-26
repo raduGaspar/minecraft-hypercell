@@ -12,6 +12,8 @@ import net.fabricmc.fabric.api.attachment.v1.AttachmentRegistry;
 import net.fabricmc.fabric.api.attachment.v1.AttachmentType;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.fabric.api.object.builder.v1.block.entity.FabricBlockEntityTypeBuilder;
 import net.fabricmc.fabric.api.transfer.v1.item.ItemStorage;
 import net.fabricmc.fabric.api.transfer.v1.item.ItemVariant;
@@ -35,6 +37,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
@@ -44,6 +47,7 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.EntityBlock;
@@ -52,6 +56,7 @@ import net.minecraft.world.level.block.entity.BlockEntityTicker;
 import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.portal.TeleportTransition;
 import net.minecraft.world.level.storage.ValueInput;
 import net.minecraft.world.level.storage.ValueOutput;
@@ -88,6 +93,12 @@ public final class PocketRooms implements ModInitializer {
         AttachmentRegistry.createPersistent(id("automation_entrances"), Codec.unboundedMap(UUIDUtil.STRING_CODEC, GlobalPos.CODEC));
     private static final AttachmentType<Map<UUID, UUID>> GATEWAY_TOKENS =
         AttachmentRegistry.createPersistent(id("gateway_tokens"), Codec.unboundedMap(UUIDUtil.STRING_CODEC, UUIDUtil.STRING_CODEC));
+    private static final AttachmentType<Integer> RESET_CURSOR =
+        AttachmentRegistry.createPersistent(id("reset_cursor"), Codec.INT);
+    private static final AttachmentType<UUID> RESET_GENERATION =
+        AttachmentRegistry.create(id("reset_generation"), builder -> builder.persistent(UUIDUtil.STRING_CODEC).copyOnDeath());
+    private static final AttachmentType<CommandSourceStack> RESET_REQUESTER =
+        AttachmentRegistry.create(id("reset_requester"));
     private static final DataComponentType<UUID> ROOM_ID = DataComponentType.<UUID>builder()
         .persistent(UUIDUtil.STRING_CODEC).networkSynchronized(UUIDUtil.STREAM_CODEC).build();
     private static final DataComponentType<Boolean> ROOM_GATEWAY = DataComponentType.<Boolean>builder()
@@ -132,7 +143,104 @@ public final class PocketRooms implements ModInitializer {
                     return 1;
                 }))
                 .then(Commands.literal("recover_gateway").executes(context ->
-                    recoverGateway(context.getSource(), context.getSource().getPlayerOrException())))));
+                    recoverGateway(context.getSource(), context.getSource().getPlayerOrException())))
+                .then(Commands.literal("give_gateway").requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
+                    .executes(context -> {
+                        var source = context.getSource();
+                        if (!source.getPlayerOrException().addItem(new ItemStack(DOORWAY))) {
+                            source.sendFailure(Component.translatable("message.pocket_rooms.inventory_full"));
+                            return 0;
+                        }
+                        return 1;
+                    }))
+                .then(Commands.literal("reset").requires(Commands.hasPermission(Commands.LEVEL_ADMINS))
+                    .executes(context -> {
+                        context.getSource().sendFailure(Component.translatable("message.pocket_rooms.reset_confirm"));
+                        return 0;
+                    })
+                    .then(Commands.literal("confirm").executes(context -> startReset(context.getSource()))))));
+        ServerTickEvents.END_SERVER_TICK.register(server -> {
+            ServerLevel room = server.getLevel(ROOMS);
+            if (room != null) {
+                tickReset(room);
+            }
+        });
+        ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
+            ServerPlayer player = handler.player;
+            if (player.level().dimension().equals(ROOMS)) {
+                UUID generation = player.level().getAttached(RESET_GENERATION);
+                if (generation != null && !generation.equals(player.getAttached(RESET_GENERATION))) {
+                    saveReturnPath(player, returnPath(player).stream()
+                        .filter(point -> !point.dimension().equals(ROOMS)).toList());
+                    exit(player);
+                }
+            }
+        });
+    }
+
+    private static int startReset(CommandSourceStack source) {
+        ServerLevel room = source.getServer().getLevel(ROOMS);
+        if (room == null) {
+            source.sendFailure(Component.translatable("message.pocket_rooms.missing_room"));
+            return 0;
+        }
+        if (room.hasAttached(RESET_CURSOR) || !room.players().isEmpty()) {
+            source.sendFailure(Component.translatable(room.hasAttached(RESET_CURSOR)
+                ? "message.pocket_rooms.reset_running" : "message.pocket_rooms.reset_occupied"));
+            return 0;
+        }
+        room.setAttached(RESET_GENERATION, UUID.randomUUID());
+        room.setAttached(RESET_CURSOR, 0);
+        room.setAttached(RESET_REQUESTER, source);
+        source.sendSuccess(() -> Component.translatable("message.pocket_rooms.reset_started"), false);
+        return 1;
+    }
+
+    private static void tickReset(ServerLevel room) {
+        Integer slot = room.getAttached(RESET_CURSOR);
+        if (slot == null || !room.players().isEmpty()) {
+            return;
+        }
+        BlockPos corner = roomCorner(room, slot);
+        RoomItemTransfer.keepTicking(room, corner);
+        if (!room.areEntitiesLoaded(ChunkPos.containing(corner).pack()) || !room.isLoaded(corner.offset(EXIT))) {
+            return;
+        }
+
+        clearRoom(room, slot, corner);
+        if (slot < room.getAttachedOrElse(ROOM_SLOTS, Map.of()).size()) {
+            room.setAttached(RESET_CURSOR, slot + 1);
+            return;
+        }
+        RoomItemTransfer.clearBuffers(room);
+        room.removeAttached(ROOM_SLOTS);
+        room.removeAttached(LAST_LEGACY_SLOT);
+        room.removeAttached(ROOM_GATEWAYS);
+        room.removeAttached(AUTOMATION_ENTRANCES);
+        room.removeAttached(GATEWAY_TOKENS);
+        room.removeAttached(RESET_CURSOR);
+        CommandSourceStack requester = room.removeAttached(RESET_REQUESTER);
+        if (requester != null) {
+            requester.sendSuccess(() -> Component.translatable("message.pocket_rooms.reset_done"), false);
+        }
+    }
+
+    private static void clearRoom(ServerLevel room, int slot, BlockPos corner) {
+        boolean legacy = slot <= lastLegacySlot(room);
+        int width = legacy ? LEGACY_WIDTH : ROOM_SIZE;
+        int height = legacy ? LEGACY_HEIGHT : ROOM_SIZE;
+        BlockPos min = corner.offset(0, FLOOR_Y, 0);
+        BlockPos max = corner.offset(width - 1, FLOOR_Y + height - 1, width - 1);
+        for (BlockPos pos : BlockPos.betweenClosed(min, max)) {
+            if (!room.isEmptyBlock(pos)) {
+                room.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS | Block.UPDATE_SKIP_ALL_SIDEEFFECTS);
+            }
+        }
+        var bounds = new BoundingBox(min.getX(), min.getY(), min.getZ(), max.getX(), max.getY(), max.getZ());
+        room.getBlockTicks().clearArea(bounds);
+        room.getFluidTicks().clearArea(bounds);
+        room.getEntitiesOfClass(Entity.class, new AABB(Vec3.atLowerCornerOf(min), Vec3.atLowerCornerOf(max.offset(1, 1, 1))),
+            entity -> !(entity instanceof Player)).forEach(Entity::discard);
     }
 
     private static void dropDoorway(Level level, BlockPos pos, BlockEntity entity) {
@@ -164,7 +272,7 @@ public final class PocketRooms implements ModInitializer {
             return null;
         }
         if (level.dimension().equals(ROOMS)) {
-            return doorway.gateway && doorway.getBlockPos().equals(
+            return !level.hasAttached(RESET_CURSOR) && doorway.gateway && doorway.getBlockPos().equals(
                 level.getAttachedOrElse(ROOM_GATEWAYS, Map.of()).get(doorway.roomId))
                 ? RoomItemTransfer.storage(level, doorway.roomId, true, side) : null;
         }
@@ -174,7 +282,7 @@ public final class PocketRooms implements ModInitializer {
     }
 
     private static boolean claimAutomationEntrance(ServerLevel room, ServerLevel exterior, DoorwayEntity doorway) {
-        if (!room.getAttachedOrElse(ROOM_GATEWAYS, Map.of()).containsKey(doorway.roomId)) {
+        if (room.hasAttached(RESET_CURSOR) || !room.getAttachedOrElse(ROOM_GATEWAYS, Map.of()).containsKey(doorway.roomId)) {
             return false;
         }
         var entrances = room.getAttachedOrElse(AUTOMATION_ENTRANCES, Map.of());
@@ -354,6 +462,10 @@ public final class PocketRooms implements ModInitializer {
 
     private static int recoverGateway(CommandSourceStack source, ServerPlayer player) {
         ServerLevel room = player.level();
+        if (room.hasAttached(RESET_CURSOR)) {
+            source.sendFailure(Component.translatable("message.pocket_rooms.reset_running"));
+            return 0;
+        }
         BlockPos playerPos = player.blockPosition();
         int slot = roomSlotAt(room, playerPos);
         if (slot < 0 || !isRoomInterior(room, slot, playerPos)) {
@@ -409,6 +521,10 @@ public final class PocketRooms implements ModInitializer {
             player.sendOverlayMessage(Component.translatable("message.pocket_rooms.missing_room"));
             return;
         }
+        if (room.hasAttached(RESET_CURSOR)) {
+            player.sendOverlayMessage(Component.translatable("message.pocket_rooms.reset_running"));
+            return;
+        }
         if (room.getAttached(LAST_LEGACY_SLOT) == null) {
             int existingRooms = room.getAttachedOrElse(ROOM_SLOTS, Map.of()).size();
             boolean hasLegacyRooms = existingRooms > 0 || room.getBlockState(ARRIVAL.below()).is(Blocks.BEDROCK);
@@ -450,6 +566,10 @@ public final class PocketRooms implements ModInitializer {
         }
         GlobalPos returnPoint = GlobalPos.of(origin.dimension(), player.blockPosition());
         if (player.teleport(transition(room, landing, 180.0F, 0.0F)) != null) {
+            UUID generation = room.getAttached(RESET_GENERATION);
+            if (generation != null) {
+                player.setAttached(RESET_GENERATION, generation);
+            }
             var path = new ArrayList<>(origin == room ? returnPath(player) : List.<GlobalPos>of());
             path.add(returnPoint);
             saveReturnPath(player, path);

@@ -47,6 +47,11 @@ final class RoomItemTransfer {
             new Ticket(ROOM_TICKET, ChunkLevel.byStatus(FullChunkStatus.ENTITY_TICKING)), ChunkPos.containing(corner));
     }
 
+    static void clearBuffers(ServerLevel room) {
+        room.removeAttached(LIVE_BUFFERS);
+        room.removeAttached(SAVED_BUFFERS);
+    }
+
     static Storage<ItemVariant> storage(ServerLevel room, UUID roomId, boolean interior, Direction side) {
         if (side != Direction.UP && side != Direction.DOWN) {
             return null;

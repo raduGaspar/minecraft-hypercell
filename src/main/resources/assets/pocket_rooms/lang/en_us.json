@@ -7,5 +7,11 @@
   "message.pocket_rooms.inside_only": "Use this command from inside a pocket room.",
   "message.pocket_rooms.gateway_exists": "This room already has a gateway at %s.",
   "message.pocket_rooms.gateway_no_space": "There is no clear space for a replacement gateway. You can still use /pocketrooms exit.",
-  "message.pocket_rooms.gateway_restored": "Room gateway restored at %s."
+  "message.pocket_rooms.gateway_restored": "Room gateway restored at %s.",
+  "message.pocket_rooms.inventory_full": "Make room in your inventory to receive a gateway.",
+  "message.pocket_rooms.reset_confirm": "Run /pocketrooms reset confirm to erase all pocket rooms and their item buffers.",
+  "message.pocket_rooms.reset_running": "A pocket-room reset is in progress.",
+  "message.pocket_rooms.reset_occupied": "Everyone must leave their pocket rooms before resetting.",
+  "message.pocket_rooms.reset_started": "Resetting pocket rooms. Doorways will reopen when the reset finishes.",
+  "message.pocket_rooms.reset_done": "Pocket rooms reset. Outside doorways now open fresh rooms."
 }

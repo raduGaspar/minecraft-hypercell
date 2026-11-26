@@ -5,18 +5,22 @@ import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.fabricmc.fabric.api.client.gametest.v1.world.TestWorldSave;
+import net.fabricmc.fabric.api.transfer.v1.item.ItemStorage;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.Container;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.inventory.AnvilMenu;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import org.slf4j.LoggerFactory;
 
@@ -143,9 +147,70 @@ public final class RoomRoundTrip implements FabricClientGameTest {
         }
         try (var world = save.open()) {
             verifyBufferedItemsAfterReload(world.getServer());
+            verifyTestCommands(context, world.getServer());
         }
         verifyLegacyLayout(context);
         LoggerFactory.getLogger(RoomRoundTrip.class).info("Pocket Rooms isolation, save/reload, relocation, and nested doorways passed");
+    }
+
+    private static void verifyTestCommands(ClientGameTestContext context, TestServerContext server) {
+        var key = ResourceKey.create(Registries.DIMENSION, ROOM);
+        server.runCommand("execute as @a run pocketrooms give_gateway");
+        context.waitFor(client -> BuiltInRegistries.ITEM.getKey(client.player.getMainHandItem().getItem()).equals(DOORWAY));
+        server.runCommand("clear @a pocket_rooms:doorway");
+        context.waitFor(client -> client.player.getMainHandItem().isEmpty());
+
+        BlockPos outside = teleportToEntrance(context, server, SECOND_NEW_DOORWAY, 0);
+        rightClickBlock(context, SECOND_NEW_DOORWAY);
+        context.waitFor(client -> client.player.level().dimension().identifier().equals(ROOM) && client.player.onGround());
+        server.runCommand("pocketrooms reset confirm");
+        server.runOnServer(game -> {
+            if (!game.getLevel(key).getBlockState(ARRIVAL_FLOOR.offset(SECOND_ROOM, 0, 0)).is(Blocks.BEDROCK)) {
+                throw new AssertionError("Reset erased an occupied room");
+            }
+        });
+        context.runOnClient(client -> client.player.connection.sendCommand("pocketrooms exit"));
+        waitForPosition(context, Level.OVERWORLD.identifier(), outside);
+        server.runCommand("execute in pocket_rooms:rooms run summon minecraft:armor_stand 35.5 65 4.5");
+        server.runCommand("execute in pocket_rooms:rooms run setblock 36 67 5 minecraft:air");
+        server.runCommand("item replace block 4 203 3 container.0 with minecraft:gold_ingot 3");
+        server.waitFor(game ->
+            game.overworld().getBlockEntity(new BlockPos(4, 203, 3)) instanceof Container source
+                && game.overworld().getBlockEntity(new BlockPos(4, 202, 3)) instanceof Container hopper
+                && source.isEmpty() && hopper.isEmpty());
+
+        server.runCommand("pocketrooms reset confirm");
+        server.waitFor(game -> {
+            var room = game.getLevel(key);
+            return room.getBlockState(new BlockPos(36, 68, 5)).isAir()
+                && room.getBlockState(MARKER).isAir()
+                && room.getBlockState(MARKER.offset(FIRST_ROOM, 0, 0)).isAir()
+                && room.getEntitiesOfClass(ArmorStand.class, new AABB(
+                    32, 64, 0, 48, 80, 16)).isEmpty();
+        });
+        server.runOnServer(game -> {
+            if (!(game.overworld().getBlockEntity(new BlockPos(4, 199, 3)) instanceof Container chest)
+                || chest.countItem(Items.COPPER_INGOT) != 7) {
+                throw new AssertionError("Reset changed the Overworld chest");
+            }
+        });
+        rightClickBlock(context, SECOND_NEW_DOORWAY);
+        waitForPosition(context, ROOM, ARRIVAL_FLOOR.offset(FIRST_ROOM, 1, 0));
+        server.runOnServer(game -> {
+            var input = ItemStorage.SIDED.find(game.getLevel(key), INNER_DOORWAY.offset(FIRST_ROOM, 0, 0), Direction.DOWN);
+            if (input == null || input.nonEmptyViews().iterator().hasNext()) {
+                throw new AssertionError("Fresh room has no gateway or still contains the old input buffer");
+            }
+        });
+        context.waitFor(client -> client.level.getBlockState(new BlockPos(20, 79, 5)).is(Blocks.BARRIER));
+        rightClickBlock(context, INNER_DOORWAY.offset(FIRST_ROOM, 0, 0));
+        waitForPosition(context, Level.OVERWORLD.identifier(), outside);
+
+        server.runCommand("pocketrooms reset confirm");
+        server.waitFor(game -> game.getLevel(key).getBlockState(INNER_DOORWAY.offset(FIRST_ROOM, 0, 0)).isAir());
+        rightClickBlock(context, SECOND_NEW_DOORWAY);
+        waitForPosition(context, ROOM, ARRIVAL_FLOOR.offset(FIRST_ROOM, 1, 0));
+        LoggerFactory.getLogger(RoomRoundTrip.class).info("Pocket Rooms give and reset commands passed");
     }
 
     private static void transferItemsBetweenDimensions(ClientGameTestContext context, TestServerContext server) {
