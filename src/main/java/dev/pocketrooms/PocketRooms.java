@@ -1,7 +1,9 @@
 package dev.pocketrooms;
 
 import com.mojang.serialization.Codec;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import net.fabricmc.api.ModInitializer;
@@ -62,6 +64,8 @@ public final class PocketRooms implements ModInitializer {
 
     private static final AttachmentType<GlobalPos> RETURN_POINT =
         AttachmentRegistry.createPersistent(id("return_point"), GlobalPos.CODEC);
+    private static final AttachmentType<List<GlobalPos>> RETURN_PATH =
+        AttachmentRegistry.createPersistent(id("return_path"), GlobalPos.CODEC.listOf());
     private static final AttachmentType<Map<UUID, Integer>> ROOM_SLOTS =
         AttachmentRegistry.createPersistent(id("room_slots"), Codec.unboundedMap(UUIDUtil.STRING_CODEC, Codec.INT));
     private static final DataComponentType<UUID> ROOM_ID = DataComponentType.<UUID>builder()
@@ -80,10 +84,9 @@ public final class PocketRooms implements ModInitializer {
         var itemKey = ResourceKey.create(Registries.ITEM, DOORWAY_ID);
         Registry.register(BuiltInRegistries.ITEM, itemKey, new BlockItem(DOORWAY, new Item.Properties().setId(itemKey)));
         PlayerBlockBreakEvents.BEFORE.register((level, player, pos, state, entity) ->
-            level.dimension().equals(ROOMS) ? !isRoomInfrastructure(level, pos)
-                : !state.is(DOORWAY) || player.getMainHandItem().is(ItemTags.PICKAXES));
+            !isRoomInfrastructure(level, pos) && (!state.is(DOORWAY) || player.getMainHandItem().is(ItemTags.PICKAXES)));
         PlayerBlockBreakEvents.AFTER.register((level, player, pos, state, entity) -> {
-            if (!level.dimension().equals(ROOMS) && state.is(DOORWAY)) {
+            if (state.is(DOORWAY)) {
                 dropDoorway(level, pos, entity);
             }
         });
@@ -105,13 +108,8 @@ public final class PocketRooms implements ModInitializer {
     }
 
     private static boolean isRoomInfrastructure(Level level, BlockPos pos) {
-        int column = Math.floorDiv(pos.getX(), SLOT_SPACING);
-        int row = Math.floorDiv(pos.getZ(), SLOT_SPACING);
-        if (column < 0 || column >= GRID_WIDTH || row < 0 || row >= GRID_WIDTH) {
-            return false;
-        }
-        int slot = row * GRID_WIDTH + column;
-        if (slot > level.getAttachedOrElse(ROOM_SLOTS, Map.of()).size()) {
+        int slot = roomSlotAt(level, pos);
+        if (slot < 0) {
             return false;
         }
         BlockPos local = pos.subtract(roomCorner(slot));
@@ -120,6 +118,24 @@ public final class PocketRooms implements ModInitializer {
             && local.getY() >= FLOOR_Y && local.getY() <= FLOOR_Y + HEIGHT + 1
             && isBoundary(local)
         );
+    }
+
+    private static boolean isRoomExit(Level level, BlockPos pos) {
+        int slot = roomSlotAt(level, pos);
+        return slot >= 0 && pos.equals(roomCorner(slot).offset(EXIT));
+    }
+
+    private static int roomSlotAt(Level level, BlockPos pos) {
+        if (!level.dimension().equals(ROOMS)) {
+            return -1;
+        }
+        int column = Math.floorDiv(pos.getX(), SLOT_SPACING);
+        int row = Math.floorDiv(pos.getZ(), SLOT_SPACING);
+        if (column < 0 || column >= GRID_WIDTH || row < 0 || row >= GRID_WIDTH) {
+            return -1;
+        }
+        int slot = row * GRID_WIDTH + column;
+        return slot <= level.getAttachedOrElse(ROOM_SLOTS, Map.of()).size() ? slot : -1;
     }
 
     private static BlockPos roomCorner(int slot) {
@@ -186,28 +202,49 @@ public final class PocketRooms implements ModInitializer {
         }
         GlobalPos returnPoint = GlobalPos.of(origin.dimension(), player.blockPosition());
         if (player.teleport(transition(room, landing, 180.0F, 0.0F)) != null) {
-            player.setAttached(RETURN_POINT, returnPoint);
+            var path = new ArrayList<>(origin == room ? returnPath(player) : List.<GlobalPos>of());
+            path.add(returnPoint);
+            saveReturnPath(player, path);
             player.sendOverlayMessage(Component.translatable("message.pocket_rooms.entered"));
         }
     }
 
+    private static List<GlobalPos> returnPath(ServerPlayer player) {
+        List<GlobalPos> path = player.getAttached(RETURN_PATH);
+        if (path != null) {
+            return path;
+        }
+        GlobalPos legacyPoint = player.getAttached(RETURN_POINT);
+        return legacyPoint == null ? List.of() : List.of(legacyPoint);
+    }
+
+    private static void saveReturnPath(ServerPlayer player, List<GlobalPos> path) {
+        player.removeAttached(RETURN_POINT);
+        if (path.isEmpty()) {
+            player.removeAttached(RETURN_PATH);
+        } else {
+            player.setAttached(RETURN_PATH, List.copyOf(path));
+        }
+    }
+
     private static void exit(ServerPlayer player) {
-        GlobalPos returnPoint = player.getAttached(RETURN_POINT);
-        TeleportTransition destination = null;
-        if (returnPoint != null) {
+        List<GlobalPos> path = returnPath(player);
+        for (int index = path.size() - 1; index >= 0; index--) {
+            GlobalPos returnPoint = path.get(index);
             ServerLevel origin = player.level().getServer().getLevel(returnPoint.dimension());
             if (origin != null) {
                 Vec3 landing = DismountHelper.findSafeDismountLocation(EntityTypes.PLAYER, origin, returnPoint.pos(), true);
                 if (landing != null) {
-                    destination = transition(origin, landing, player.getYRot(), player.getXRot());
+                    if (player.teleport(transition(origin, landing, player.getYRot(), player.getXRot())) != null) {
+                        saveReturnPath(player, path.subList(0, index));
+                    }
+                    return;
                 }
             }
         }
-        if (destination == null) {
-            destination = TeleportTransition.createDefault(player, TeleportTransition.PLACE_PORTAL_TICKET);
-        }
+        TeleportTransition destination = TeleportTransition.createDefault(player, TeleportTransition.PLACE_PORTAL_TICKET);
         if (player.teleport(destination) != null) {
-            player.removeAttached(RETURN_POINT);
+            saveReturnPath(player, List.of());
         }
     }
 
@@ -228,7 +265,7 @@ public final class PocketRooms implements ModInitializer {
         @Override
         protected void onPlace(BlockState state, Level level, BlockPos pos, BlockState previousState, boolean movedByPiston) {
             super.onPlace(state, level, pos, previousState, movedByPiston);
-            if (level instanceof ServerLevel && !level.dimension().equals(ROOMS) && !previousState.is(this)) {
+            if (level instanceof ServerLevel && !isRoomExit(level, pos) && !previousState.is(this)) {
                 // Loading an old chunk does not call onPlace, so only newly placed entrances get an ID.
                 var entry = new DoorwayEntity(pos, state);
                 entry.roomId = UUID.randomUUID();
@@ -239,7 +276,7 @@ public final class PocketRooms implements ModInitializer {
         @Override
         public void setPlacedBy(Level level, BlockPos pos, BlockState state, LivingEntity placer, ItemStack stack) {
             super.setPlacedBy(level, pos, state, placer, stack);
-            if (level instanceof ServerLevel && !level.dimension().equals(ROOMS)
+            if (level instanceof ServerLevel && !isRoomExit(level, pos)
                 && level.getBlockEntity(pos) instanceof DoorwayEntity entry) {
                 entry.roomId = stack.getOrDefault(ROOM_ID, entry.roomId);
                 entry.customName = stack.get(DataComponents.CUSTOM_NAME);
@@ -250,7 +287,7 @@ public final class PocketRooms implements ModInitializer {
         @Override
         protected InteractionResult useWithoutItem(BlockState state, Level level, BlockPos pos, Player player, BlockHitResult hit) {
             if (player instanceof ServerPlayer serverPlayer) {
-                if (level.dimension().equals(ROOMS)) {
+                if (isRoomExit(level, pos)) {
                     exit(serverPlayer);
                 } else {
                     enter(serverPlayer, pos);

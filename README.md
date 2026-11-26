@@ -21,6 +21,10 @@ use. To move an entrance, mine it with a pickaxe, collect the doorway it
 drops, and place that item elsewhere. It opens the same room with its contents
 intact. The exit inside remains fixed.
 
+Entrances also work inside other rooms. The built-in exit in the inner room
+returns you to the room you just came from. Mine and move a doorway between
+rooms and the Overworld to keep using the same linked room.
+
 You can rename a doorway in an anvil before placing it or after picking it up.
 The name stays with the doorway through placement and pickup. The UUID keeps
 the room linked even when you change the name. To inspect the UUID of a placed
