@@ -12,6 +12,7 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.Container;
 import net.minecraft.world.InteractionHand;
@@ -309,18 +310,27 @@ public final class RoomRoundTrip implements FabricClientGameTest {
         server.runCommand("execute in pocket_rooms:rooms run setblock 36 67 5 minecraft:hopper[facing=down]");
         server.runCommand("execute in pocket_rooms:rooms run setblock 36 69 5 minecraft:hopper[facing=down]");
         server.runCommand("execute in pocket_rooms:rooms run setblock 36 70 5 minecraft:chest");
+        server.runCommand("execute in pocket_rooms:rooms run setblock 37 68 5 minecraft:hopper[facing=west]");
+        server.runCommand("execute in pocket_rooms:rooms run setblock 37 69 5 minecraft:chest");
         server.runCommand("setblock 4 199 3 minecraft:chest");
         server.runCommand("setblock 4 200 3 minecraft:hopper[facing=down]");
         server.runCommand("setblock 4 202 3 minecraft:hopper[facing=down]");
         server.runCommand("setblock 4 203 3 minecraft:chest");
+        server.runCommand("setblock 5 201 3 minecraft:hopper[facing=west]");
+        server.runCommand("setblock 5 202 3 minecraft:chest");
         rightClickBlock(context, elevatedGateway);
         waitForPosition(context, Level.OVERWORLD.identifier(), outside);
 
         // Let the ordinary teleport ticket expire before sending anything.
         context.waitTicks(320);
+        server.runOnServer(game -> {
+            verifyGatewayFaces(game.overworld(), SECOND_NEW_DOORWAY);
+            verifyGatewayFaces(game.getLevel(key), elevatedGateway);
+        });
         server.runCommand("item replace block 4 203 3 container.0 with minecraft:raw_iron 12");
-        server.runCommand("item replace block 4 203 3 container.1 with minecraft:coal 9");
-        server.runCommand("execute in pocket_rooms:rooms run item replace block 36 70 5 container.0 with minecraft:copper_ingot 7");
+        server.runCommand("item replace block 5 202 3 container.0 with minecraft:coal 9");
+        server.runCommand("execute in pocket_rooms:rooms run item replace block 36 70 5 container.0 with minecraft:amethyst_shard 3");
+        server.runCommand("execute in pocket_rooms:rooms run item replace block 37 69 5 container.0 with minecraft:copper_ingot 7");
         server.waitFor(game -> {
             var exterior = game.overworld();
             var room = game.getLevel(key);
@@ -329,6 +339,7 @@ public final class RoomRoundTrip implements FabricClientGameTest {
                 && input.countItem(Items.RAW_IRON) == 12
                 && input.countItem(Items.COAL) == 9
                 && output.countItem(Items.COPPER_INGOT) == 7
+                && output.countItem(Items.AMETHYST_SHARD) == 3
                 && game.getPlayerList().getPlayers().getFirst().level() == exterior;
         });
         LoggerFactory.getLogger(RoomRoundTrip.class).info("Pocket Rooms hopper transfer passed in both directions without a player inside");
@@ -339,6 +350,16 @@ public final class RoomRoundTrip implements FabricClientGameTest {
             game.overworld().getBlockEntity(new BlockPos(4, 203, 3)) instanceof Container source
                 && game.overworld().getBlockEntity(new BlockPos(4, 202, 3)) instanceof Container hopper
                 && source.isEmpty() && hopper.isEmpty());
+    }
+
+    private static void verifyGatewayFaces(ServerLevel level, BlockPos gateway) {
+        for (Direction face : Direction.values()) {
+            var storage = ItemStorage.SIDED.find(level, gateway, face);
+            boolean output = face == Direction.DOWN;
+            if (storage == null || storage.supportsInsertion() != !output || storage.supportsExtraction() != output) {
+                throw new AssertionError("Incorrect gateway item access from " + face + " at " + gateway);
+            }
+        }
     }
 
     private static void verifyBufferedItemsAfterReload(TestServerContext server) {

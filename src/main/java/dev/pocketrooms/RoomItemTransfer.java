@@ -53,14 +53,11 @@ final class RoomItemTransfer {
     }
 
     static Storage<ItemVariant> storage(ServerLevel room, UUID roomId, boolean interior, Direction side) {
-        if (side != Direction.UP && side != Direction.DOWN) {
-            return null;
-        }
         Buffers buffers = room.getAttachedOrCreate(LIVE_BUFFERS).computeIfAbsent(roomId, id -> new Buffers(room, id));
-        if (side == Direction.UP) {
-            return interior ? buffers.output.insert : buffers.input.insert;
+        if (side == Direction.DOWN) {
+            return interior ? buffers.input.extract : buffers.output.extract;
         }
-        return interior ? buffers.input.extract : buffers.output.extract;
+        return interior ? buffers.output.insert : buffers.input.insert;
     }
 
     private static Identifier id(String path) {

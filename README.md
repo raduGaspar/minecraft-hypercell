@@ -43,12 +43,12 @@ operator permissions.
 
 ## Hopper automation
 
-Visit a room once to create it, then put a downward-facing hopper above
-each gateway and a hopper beneath each gateway. The inside gateway starts
-on the floor. Mine and raise it to leave space for the lower hopper.
+Visit a room once to create it. The top and four sides of each gateway
+accept items. The bottom is output-only. The inside gateway starts on the
+floor, so mine and raise it to leave space for a receiving hopper.
 
-- Outside hopper above → room gateway → inside hopper below.
-- Inside hopper above → outside gateway → outside hopper below.
+- Outside gateway input → room gateway → inside hopper below.
+- Inside gateway input → outside gateway → outside hopper below.
 
 Each direction has its own five-slot buffer. Full buffers back up into the
 sending hopper, and buffered items stay with the room when gateways move.

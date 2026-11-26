@@ -286,7 +286,7 @@ public final class PocketRooms implements ModInitializer {
     }
 
     private static Storage<ItemVariant> findItemStorage(DoorwayEntity doorway, Direction side) {
-        if (!(doorway.getLevel() instanceof ServerLevel level) || side != Direction.UP && side != Direction.DOWN) {
+        if (!(doorway.getLevel() instanceof ServerLevel level) || side == null) {
             return null;
         }
         if (level.dimension().equals(ROOMS)) {
