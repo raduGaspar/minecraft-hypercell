@@ -1,9 +1,10 @@
 package dev.pocketrooms;
 
 import com.mojang.serialization.Codec;
+import com.mojang.serialization.DataResult;
 import com.mojang.serialization.MapCodec;
+import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -47,7 +48,6 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.util.Continuation;
-import net.minecraft.util.StringRepresentable;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityTypes;
@@ -104,8 +104,11 @@ public final class PocketRooms implements ModInitializer {
     private static final int LEGACY_SPACING = 32;
     private static final int FLOOR_Y = 64;
     private static final int GRID_WIDTH = 1024;
-    private static final BlockPos ARRIVAL = new BlockPos(4, FLOOR_Y + 1, 5);
-    private static final BlockPos EXIT = new BlockPos(4, FLOOR_Y + 1, 2);
+    private static final int EXTENDED_SLOT_START = GRID_WIDTH * GRID_WIDTH;
+    private static final int MAX_ROOM_SIZE = 256;
+    private static final int CHUNKS_PER_TICK = 4;
+    private static final BlockPos ARRIVAL = new BlockPos(4, 1, 5);
+    private static final BlockPos EXIT = new BlockPos(4, 1, 2);
     private static final List<Pose> LANDING_POSES = List.of(Pose.STANDING, Pose.CROUCHING, Pose.SWIMMING);
 
     private static final AttachmentType<GlobalPos> RETURN_POINT =
@@ -116,6 +119,10 @@ public final class PocketRooms implements ModInitializer {
         AttachmentRegistry.createPersistent(id("room_slots"), Codec.unboundedMap(UUIDUtil.STRING_CODEC, Codec.INT));
     private static final AttachmentType<Map<String, RoomSize>> ROOM_SIZES =
         AttachmentRegistry.createPersistent(id("room_sizes"), Codec.unboundedMap(Codec.STRING, RoomSize.CODEC));
+    private static final AttachmentType<Map<String, BlockPos>> ROOM_ORIGINS =
+        AttachmentRegistry.createPersistent(id("room_origins"), Codec.unboundedMap(Codec.STRING, BlockPos.CODEC));
+    private static final AttachmentType<Map<UUID, RoomBuild>> ROOM_BUILDS =
+        AttachmentRegistry.createPersistent(id("room_builds"), Codec.unboundedMap(UUIDUtil.STRING_CODEC, RoomBuild.CODEC));
     private static final AttachmentType<Integer> LAST_LEGACY_SLOT =
         AttachmentRegistry.createPersistent(id("last_legacy_slot"), Codec.INT);
     private static final AttachmentType<Map<UUID, BlockPos>> ROOM_GATEWAYS =
@@ -126,6 +133,8 @@ public final class PocketRooms implements ModInitializer {
         AttachmentRegistry.createPersistent(id("gateway_tokens"), Codec.unboundedMap(UUIDUtil.STRING_CODEC, UUIDUtil.STRING_CODEC));
     private static final AttachmentType<Integer> RESET_CURSOR =
         AttachmentRegistry.createPersistent(id("reset_cursor"), Codec.INT);
+    private static final AttachmentType<Integer> RESET_CHUNK =
+        AttachmentRegistry.createPersistent(id("reset_chunk"), Codec.INT);
     private static final AttachmentType<UUID> RESET_GENERATION =
         AttachmentRegistry.create(id("reset_generation"), builder -> builder.persistent(UUIDUtil.STRING_CODEC).copyOnDeath());
     private static final AttachmentType<CommandSourceStack> RESET_REQUESTER =
@@ -203,7 +212,7 @@ public final class PocketRooms implements ModInitializer {
                         return 0;
                     })
                     .then(Commands.literal("confirm").executes(context -> startReset(context.getSource()))))));
-        ServerTickEvents.END_SERVER_TICK.register(PocketRooms::tickResets);
+        ServerTickEvents.END_SERVER_TICK.register(PocketRooms::tickRoomWork);
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
             ServerPlayer player = handler.player;
             if (isPocketDimension(player.level().dimension())) {
@@ -238,7 +247,7 @@ public final class PocketRooms implements ModInitializer {
             if (room.dimension().equals(ROOMS)) {
                 room.setAttached(RESET_CURSOR, 0);
             } else if (room.hasAttached(ROOM_SLOTS)) {
-                room.setAttached(RESET_CURSOR, 1);
+                room.setAttached(RESET_CURSOR, nextAllocatedSlot(room, 0));
             }
         }
         server.overworld().setAttached(RESET_REQUESTER, source);
@@ -256,12 +265,16 @@ public final class PocketRooms implements ModInitializer {
         return false;
     }
 
-    private static void tickResets(MinecraftServer server) {
+    private static void tickRoomWork(MinecraftServer server) {
         boolean pending = false;
         for (ResourceKey<Level> dimension : POCKET_DIMENSIONS) {
             ServerLevel room = server.getLevel(dimension);
-            if (room != null && room.hasAttached(RESET_CURSOR)) {
-                tickReset(room);
+            if (room != null) {
+                if (room.hasAttached(RESET_CURSOR)) {
+                    tickReset(room);
+                } else {
+                    tickRoomBuild(room);
+                }
                 pending |= room.hasAttached(RESET_CURSOR);
             }
         }
@@ -278,22 +291,34 @@ public final class PocketRooms implements ModInitializer {
         }
         BlockPos corner = roomCorner(room, slot);
         RoomSize size = roomSize(room, slot);
-        RoomItemTransfer.keepTicking(room, corner, size.width);
-        for (int x = 0; x < size.width; x += ROOM_SIZE) {
-            BlockPos chunk = corner.offset(x, 0, 0);
-            if (!room.areEntitiesLoaded(ChunkPos.containing(chunk).pack()) || !room.isLoaded(chunk.offset(EXIT))) {
-                return;
+        int start = room.getAttachedOrElse(RESET_CHUNK, 0);
+        int end = prefetchRoomChunks(room, corner, size, start);
+        Holder<Biome> voidBiome = room.registryAccess().lookupOrThrow(Registries.BIOME).getOrThrow(Biomes.THE_VOID);
+        int index = start;
+        for (; index < end; index++) {
+            BlockPos chunk = roomChunk(corner, size, index);
+            if (!room.areEntitiesLoaded(ChunkPos.containing(chunk).pack()) || !room.isLoaded(chunk)) {
+                break;
             }
+            clearRoomChunk(room, corner, chunk, size, voidBiome);
         }
-
-        clearRoom(room, corner, size);
-        if (slot < lastRoomSlot(room)) {
-            room.setAttached(RESET_CURSOR, nextRoomSlot(room, slot));
+        if (index < size.chunkCount()) {
+            if (index != start) {
+                room.setAttached(RESET_CHUNK, index);
+            }
+            return;
+        }
+        room.removeAttached(RESET_CHUNK);
+        int next = nextAllocatedSlot(room, slot);
+        if (next >= 0) {
+            room.setAttached(RESET_CURSOR, next);
             return;
         }
         RoomItemTransfer.clearBuffers(room);
         room.removeAttached(ROOM_SLOTS);
         room.removeAttached(ROOM_SIZES);
+        room.removeAttached(ROOM_ORIGINS);
+        room.removeAttached(ROOM_BUILDS);
         room.removeAttached(LAST_LEGACY_SLOT);
         room.removeAttached(ROOM_GATEWAYS);
         room.removeAttached(AUTOMATION_ENTRANCES);
@@ -301,15 +326,13 @@ public final class PocketRooms implements ModInitializer {
         room.removeAttached(RESET_CURSOR);
     }
 
-    private static void clearRoom(ServerLevel room, BlockPos corner, RoomSize size) {
-        BlockPos min = corner.offset(0, FLOOR_Y, 0);
-        BlockPos max = corner.offset(size.width - 1, FLOOR_Y + size.height - 1, size.depth - 1);
-        setRoomBiome(room, corner, size, room.registryAccess().lookupOrThrow(Registries.BIOME).getOrThrow(Biomes.THE_VOID));
-        for (BlockPos pos : BlockPos.betweenClosed(min, max)) {
-            if (!room.isEmptyBlock(pos)) {
-                room.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS | Block.UPDATE_SKIP_ALL_SIDEEFFECTS);
-            }
-        }
+    private static void clearRoomChunk(ServerLevel room, BlockPos corner, BlockPos min, RoomSize size, Holder<Biome> voidBiome) {
+        BlockPos max = roomChunkMax(corner, min, size);
+        setRoomChunkBiome(room, min, max, voidBiome);
+        room.findBlocksIn(min, max).filterState(state -> !state.isAir()).forEachUntil((pos, state) -> {
+            room.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS | Block.UPDATE_SKIP_ALL_SIDEEFFECTS);
+            return Continuation.CONTINUE;
+        });
         var bounds = new BoundingBox(min.getX(), min.getY(), min.getZ(), max.getX(), max.getY(), max.getZ());
         room.getBlockTicks().clearArea(bounds);
         room.getFluidTicks().clearArea(bounds);
@@ -430,8 +453,13 @@ public final class PocketRooms implements ModInitializer {
         if (room != null && claimAutomationEntrance(room, exterior, doorway)) {
             int slot = doorway.roomId.equals(LEGACY_ROOM_ID) ? 0
                 : room.getAttachedOrElse(ROOM_SLOTS, Map.of()).getOrDefault(doorway.roomId, -1);
-            if (slot >= 0) {
-                RoomItemTransfer.keepTicking(room, roomCorner(room, slot), roomSize(room, slot).width);
+            if (slot >= 0 && !room.hasAttached(RESET_CURSOR)
+                && !room.getAttachedOrElse(ROOM_BUILDS, Map.of()).containsKey(doorway.roomId)) {
+                BlockPos corner = roomCorner(room, slot);
+                RoomSize size = roomSize(room, slot);
+                for (int i = 0; i < size.chunkCount(); i++) {
+                    RoomItemTransfer.keepTicking(room, roomChunk(corner, size, i));
+                }
             }
         }
     }
@@ -444,7 +472,7 @@ public final class PocketRooms implements ModInitializer {
         RoomSize size = roomSize(level, slot);
         BlockPos local = pos.subtract(roomCorner(level, slot));
         return local.getX() < size.width && local.getZ() < size.depth
-            && local.getY() >= FLOOR_Y && local.getY() < FLOOR_Y + size.height
+            && local.getY() >= 0 && local.getY() < size.height
             && isBoundary(local, size);
     }
 
@@ -473,9 +501,9 @@ public final class PocketRooms implements ModInitializer {
             : level.getAttachedOrElse(ROOM_SIZES, Map.of()).getOrDefault(Integer.toString(slot), RoomSize.STANDARD);
     }
 
-    private static int lastRoomSlot(Level level) {
-        var slots = level.getAttachedOrElse(ROOM_SLOTS, Map.of());
-        return slots.isEmpty() ? 0 : Collections.max(slots.values());
+    private static int nextAllocatedSlot(Level level, int slot) {
+        return level.getAttachedOrElse(ROOM_SLOTS, Map.of()).values().stream()
+            .mapToInt(Integer::intValue).filter(value -> value > slot).min().orElse(-1);
     }
 
     private static int nextRoomSlot(Level level, int slot) {
@@ -500,6 +528,18 @@ public final class PocketRooms implements ModInitializer {
         if (!isPocketDimension(level.dimension())) {
             return -1;
         }
+        if (pos.getX() < 0) {
+            for (var entry : level.getAttachedOrElse(ROOM_ORIGINS, Map.of()).entrySet()) {
+                BlockPos corner = entry.getValue();
+                int slot = Integer.parseInt(entry.getKey());
+                RoomSize size = roomSize(level, slot);
+                if (pos.getX() >= corner.getX() && pos.getX() < corner.getX() + size.width
+                    && pos.getZ() >= corner.getZ() && pos.getZ() < corner.getZ() + size.depth) {
+                    return slot;
+                }
+            }
+            return -1;
+        }
         int lastLegacy = lastLegacySlot(level);
         boolean legacy = lastLegacy >= 0 && pos.getZ() >= 0;
         int spacing = legacy ? LEGACY_SPACING : ROOM_SIZE;
@@ -514,10 +554,10 @@ public final class PocketRooms implements ModInitializer {
             return column < GRID_WIDTH && slot <= lastLegacy ? slot : -1;
         }
         slot += lastLegacy + 1;
-        if (column > 0 && roomSize(level, slot - 1).width > ROOM_SIZE) {
+        if (column > 0 && slot <= EXTENDED_SLOT_START && roomSize(level, slot - 1).width > ROOM_SIZE) {
             return slot - 1;
         }
-        if (column == GRID_WIDTH) {
+        if (column == GRID_WIDTH || slot >= EXTENDED_SLOT_START) {
             return -1;
         }
         return (slot == 0 && level.dimension().equals(ROOMS))
@@ -525,65 +565,146 @@ public final class PocketRooms implements ModInitializer {
     }
 
     private static BlockPos roomCorner(Level level, int slot) {
+        if (slot >= EXTENDED_SLOT_START) {
+            return level.getAttachedOrElse(ROOM_ORIGINS, Map.of()).get(Integer.toString(slot));
+        }
         int lastLegacy = lastLegacySlot(level);
         if (slot <= lastLegacy) {
-            return new BlockPos(slot % GRID_WIDTH * LEGACY_SPACING, 0, slot / GRID_WIDTH * LEGACY_SPACING);
+            return new BlockPos(slot % GRID_WIDTH * LEGACY_SPACING, FLOOR_Y, slot / GRID_WIDTH * LEGACY_SPACING);
         }
         int index = slot - lastLegacy - 1;
         int row = index / GRID_WIDTH;
-        return new BlockPos(index % GRID_WIDTH * ROOM_SIZE, 0, (lastLegacy >= 0 ? -row - 1 : row) * ROOM_SIZE);
+        return new BlockPos(index % GRID_WIDTH * ROOM_SIZE, FLOOR_Y, (lastLegacy >= 0 ? -row - 1 : row) * ROOM_SIZE);
     }
 
     private static boolean isBoundary(BlockPos pos, RoomSize size) {
-        return pos.getY() == FLOOR_Y || pos.getY() == FLOOR_Y + size.height - 1
+        return pos.getY() == 0 || pos.getY() == size.height - 1
             || pos.getX() == 0 || pos.getX() == size.width - 1
             || pos.getZ() == 0 || pos.getZ() == size.depth - 1;
     }
 
-    private static void setRoomBiome(ServerLevel room, BlockPos corner, RoomSize size, Holder<Biome> biome) {
-        int minX = QuartPos.fromBlock(corner.getX());
-        int minY = QuartPos.fromBlock(FLOOR_Y);
-        int minZ = QuartPos.fromBlock(corner.getZ());
-        int maxX = QuartPos.fromBlock(corner.getX() + size.width - 1);
-        int maxY = QuartPos.fromBlock(FLOOR_Y + size.height - 1);
-        int maxZ = QuartPos.fromBlock(corner.getZ() + size.depth - 1);
-        List<ChunkAccess> chunks = new ArrayList<>();
-        for (int offset = 0; offset < size.width; offset += ROOM_SIZE) {
-            var chunk = room.getChunkAt(corner.offset(offset, 0, 0));
-            chunk.fillBiomesFromNoise((x, y, z) -> x >= minX && x <= maxX && y >= minY && y <= maxY && z >= minZ && z <= maxZ
-                ? biome : chunk.getNoiseBiome(x, y, z));
-            chunk.markUnsaved();
-            chunks.add(chunk);
-        }
-        room.getChunkSource().chunkMap.resendBiomesForChunks(chunks);
+    private static BlockPos roomChunk(BlockPos corner, RoomSize size, int index) {
+        int columns = (size.width + ROOM_SIZE - 1) / ROOM_SIZE;
+        return corner.offset(index % columns * ROOM_SIZE, 0, index / columns * ROOM_SIZE);
     }
 
-    private static void prepareRoom(ServerLevel room, int slot, UUID roomId, BlockPos corner, Holder<Biome> biome) {
-        if (room.getAttachedOrElse(ROOM_GATEWAYS, Map.of()).containsKey(roomId)) {
-            return;
-        }
-        BlockPos exit = corner.offset(EXIT);
-        boolean legacy = slot <= lastLegacySlot(room);
-        if (legacy && room.getBlockState(exit).is(DOORWAY)) {
-            setGateway(room, roomId, exit);
-            return;
-        }
+    private static BlockPos roomChunkMax(BlockPos corner, BlockPos chunk, RoomSize size) {
+        return new BlockPos(Math.min(chunk.getX() + ROOM_SIZE, corner.getX() + size.width) - 1,
+            corner.getY() + size.height - 1, Math.min(chunk.getZ() + ROOM_SIZE, corner.getZ() + size.depth) - 1);
+    }
 
-        RoomSize size = roomSize(room, slot);
-        setRoomBiome(room, corner, size, biome);
-        for (BlockPos pos : BlockPos.betweenClosed(0, FLOOR_Y, 0, size.width - 1, FLOOR_Y + size.height - 1, size.depth - 1)) {
-            if (isBoundary(pos, size)) {
-                // A visible walking surface helps players judge distance in the void.
-                Block block = Blocks.BARRIER;
-                if (pos.getY() == FLOOR_Y && pos.getX() > 0 && pos.getX() < size.width - 1
-                    && pos.getZ() > 0 && pos.getZ() < size.depth - 1) {
-                    block = Blocks.BEDROCK;
+    private static int prefetchRoomChunks(ServerLevel room, BlockPos corner, RoomSize size, int start) {
+        for (int index = start; index < Math.min(start + CHUNKS_PER_TICK * 2, size.chunkCount()); index++) {
+            RoomItemTransfer.keepTicking(room, roomChunk(corner, size, index));
+        }
+        return Math.min(start + CHUNKS_PER_TICK, size.chunkCount());
+    }
+
+    private static void setRoomChunkBiome(ServerLevel room, BlockPos min, BlockPos max, Holder<Biome> biome) {
+        var chunk = room.getChunkAt(min);
+        var bounds = new BoundingBox(QuartPos.fromBlock(min.getX()), QuartPos.fromBlock(min.getY()), QuartPos.fromBlock(min.getZ()),
+            QuartPos.fromBlock(max.getX()), QuartPos.fromBlock(max.getY()), QuartPos.fromBlock(max.getZ()));
+        chunk.fillBiomesFromNoise((x, y, z) -> bounds.isInside(x, y, z) ? biome : chunk.getNoiseBiome(x, y, z));
+        chunk.markUnsaved();
+        room.getChunkSource().chunkMap.resendBiomesForChunks(List.<ChunkAccess>of(chunk));
+    }
+
+    private static void buildRoomChunk(ServerLevel room, BlockPos corner, BlockPos min, RoomSize size, Holder<Biome> biome) {
+        BlockPos max = roomChunkMax(corner, min, size);
+        setRoomChunkBiome(room, min, max, biome);
+        BlockState barrier = Blocks.BARRIER.defaultBlockState();
+        BlockState floor = Blocks.BEDROCK.defaultBlockState();
+        var pos = new BlockPos.MutableBlockPos();
+        for (int z = min.getZ(); z <= max.getZ(); z++) {
+            for (int x = min.getX(); x <= max.getX(); x++) {
+                boolean wall = x == corner.getX() || x == corner.getX() + size.width - 1
+                    || z == corner.getZ() || z == corner.getZ() + size.depth - 1;
+                room.setBlock(pos.set(x, min.getY(), z), wall ? barrier : floor, Block.UPDATE_CLIENTS);
+                room.setBlock(pos.set(x, max.getY(), z), barrier, Block.UPDATE_CLIENTS);
+                if (wall) {
+                    for (int y = min.getY() + 1; y < max.getY(); y++) {
+                        room.setBlock(pos.set(x, y, z), barrier, Block.UPDATE_CLIENTS);
+                    }
                 }
-                room.setBlock(corner.offset(pos), block.defaultBlockState(), Block.UPDATE_CLIENTS);
             }
         }
+    }
+
+    private static boolean prepareRoom(ServerLevel room, int slot, UUID roomId, BlockPos corner, Holder<Biome> biome) {
+        if (room.getAttachedOrElse(ROOM_GATEWAYS, Map.of()).containsKey(roomId)) {
+            return true;
+        }
+        BlockPos exit = corner.offset(EXIT);
+        if (slot <= lastLegacySlot(room) && room.getBlockState(exit).is(DOORWAY)) {
+            setGateway(room, roomId, exit);
+            return true;
+        }
+        RoomSize size = roomSize(room, slot);
+        if (slot >= EXTENDED_SLOT_START) {
+            if (!room.getAttachedOrElse(ROOM_BUILDS, Map.of()).containsKey(roomId)) {
+                saveRoomBuild(room, roomId, new RoomBuild(biome.unwrapKey().orElseThrow(), 0));
+            }
+            return false;
+        }
+        for (int i = 0; i < size.chunkCount(); i++) {
+            buildRoomChunk(room, corner, roomChunk(corner, size, i), size, biome);
+        }
+        finishRoom(room, roomId, exit);
+        return true;
+    }
+
+    private static void finishRoom(ServerLevel room, UUID roomId, BlockPos exit) {
         room.setBlock(exit, DOORWAY.defaultBlockState(), Block.UPDATE_CLIENTS);
         setGateway(room, roomId, exit);
+    }
+
+    private record RoomBuild(ResourceKey<Biome> biome, int nextChunk) {
+        private static final Codec<RoomBuild> CODEC = RecordCodecBuilder.create(instance -> instance.group(
+            ResourceKey.codec(Registries.BIOME).fieldOf("biome").forGetter(RoomBuild::biome),
+            Codec.INT.fieldOf("next_chunk").forGetter(RoomBuild::nextChunk)
+        ).apply(instance, RoomBuild::new));
+    }
+
+    private static void saveRoomBuild(ServerLevel room, UUID roomId, RoomBuild build) {
+        var builds = new HashMap<>(room.getAttachedOrElse(ROOM_BUILDS, Map.of()));
+        if (build == null) {
+            builds.remove(roomId);
+        } else {
+            builds.put(roomId, build);
+        }
+        room.setAttached(ROOM_BUILDS, Map.copyOf(builds));
+    }
+
+    private static void tickRoomBuild(ServerLevel room) {
+        var request = room.getAttachedOrElse(ROOM_BUILDS, Map.of()).entrySet().stream().findFirst().orElse(null);
+        if (request == null) {
+            return;
+        }
+        UUID roomId = request.getKey();
+        RoomBuild build = request.getValue();
+        int slot = room.getAttachedOrElse(ROOM_SLOTS, Map.of()).get(roomId);
+        BlockPos corner = roomCorner(room, slot);
+        RoomSize size = roomSize(room, slot);
+        int index = build.nextChunk;
+        int end = prefetchRoomChunks(room, corner, size, index);
+        if (end == size.chunkCount()) {
+            RoomItemTransfer.keepTicking(room, corner);
+        }
+        var biomes = room.registryAccess().lookupOrThrow(Registries.BIOME);
+        var biome = biomes.get(build.biome).orElseGet(() -> biomes.getOrThrow(Biomes.THE_VOID));
+        for (; index < end; index++) {
+            BlockPos chunk = roomChunk(corner, size, index);
+            if (!room.isLoaded(chunk)) {
+                break;
+            }
+            buildRoomChunk(room, corner, chunk, size, biome);
+        }
+        if (index == size.chunkCount() && room.isLoaded(corner)) {
+            finishRoom(room, roomId, corner.offset(EXIT));
+            saveRoomBuild(room, roomId, null);
+        } else if (index != build.nextChunk) {
+            saveRoomBuild(room, roomId, new RoomBuild(build.biome, index));
+        }
     }
 
     private static void setGateway(Level level, UUID roomId, BlockPos pos) {
@@ -650,8 +771,8 @@ public final class PocketRooms implements ModInitializer {
             return original;
         }
         RoomSize size = roomSize(room, slot);
-        for (BlockPos pos : BlockPos.betweenClosed(corner.offset(1, FLOOR_Y + 1, 1),
-            corner.offset(size.width - 2, FLOOR_Y + size.height - 2, size.depth - 2))) {
+        for (BlockPos pos : BlockPos.betweenClosed(corner.offset(1, 1, 1),
+            corner.offset(size.width - 2, size.height - 2, size.depth - 2))) {
             if (canRestoreGatewayAt(room, pos)) {
                 return pos.immutable();
             }
@@ -688,33 +809,27 @@ public final class PocketRooms implements ModInitializer {
         }
         if (room.dimension().equals(ROOMS) && room.getAttached(LAST_LEGACY_SLOT) == null) {
             int existingRooms = room.getAttachedOrElse(ROOM_SLOTS, Map.of()).size();
-            boolean hasLegacyRooms = existingRooms > 0 || room.getBlockState(ARRIVAL.below()).is(Blocks.BEDROCK);
+            boolean hasLegacyRooms = existingRooms > 0 || room.getBlockState(ARRIVAL.below().above(FLOOR_Y)).is(Blocks.BEDROCK);
             room.setAttached(LAST_LEGACY_SLOT, hasLegacyRooms ? existingRooms : -1);
         }
 
         int slot = 0;
         if (!LEGACY_ROOM_ID.equals(roomId)) {
-            Map<UUID, Integer> slots = room.getAttachedOrElse(ROOM_SLOTS, Map.of());
-            slot = slots.getOrDefault(roomId, 0);
+            slot = room.getAttachedOrElse(ROOM_SLOTS, Map.of()).getOrDefault(roomId, 0);
             if (slot == 0) {
-                slot = slots.isEmpty() ? 1 : nextRoomSlot(room, lastRoomSlot(room));
-                if (slot >= GRID_WIDTH * GRID_WIDTH) {
+                slot = allocateRoom(room, roomId, entry.size);
+                if (slot < 0) {
                     player.sendOverlayMessage(Component.translatable("message.pocket_rooms.no_slots"));
                     return;
-                }
-                var updatedSlots = new HashMap<>(slots);
-                updatedSlots.put(roomId, slot);
-                room.setAttached(ROOM_SLOTS, Map.copyOf(updatedSlots));
-                if (entry.size != RoomSize.STANDARD && entry.size != RoomSize.LEGACY) {
-                    var sizes = new HashMap<>(room.getAttachedOrElse(ROOM_SIZES, Map.of()));
-                    sizes.put(Integer.toString(slot), entry.size);
-                    room.setAttached(ROOM_SIZES, Map.copyOf(sizes));
                 }
             }
         }
 
         BlockPos corner = roomCorner(room, slot);
-        prepareRoom(room, slot, roomId, corner, origin.getBiome(doorway));
+        if (!prepareRoom(room, slot, roomId, corner, origin.getBiome(doorway))) {
+            player.sendOverlayMessage(Component.translatable("message.pocket_rooms.generating"));
+            return;
+        }
         if (!isPocketDimension(origin.dimension())) {
             claimAutomationEntrance(room, origin, entry);
         }
@@ -737,6 +852,39 @@ public final class PocketRooms implements ModInitializer {
         }
     }
 
+    private static int allocateRoom(ServerLevel room, UUID roomId, RoomSize size) {
+        var slots = room.getAttachedOrElse(ROOM_SLOTS, Map.of());
+        int slot;
+        if (size.width <= 32 && size.height <= 32 && size.depth == ROOM_SIZE) {
+            int last = slots.values().stream().mapToInt(Integer::intValue).filter(value -> value < EXTENDED_SLOT_START)
+                .max().orElse(0);
+            slot = last == 0 ? 1 : nextRoomSlot(room, last);
+            if (slot >= EXTENDED_SLOT_START) {
+                return -1;
+            }
+        } else {
+            // Place larger footprints edge to edge west of the original grid.
+            var origins = new HashMap<>(room.getAttachedOrElse(ROOM_ORIGINS, Map.of()));
+            slot = EXTENDED_SLOT_START + origins.size();
+            int eastEdge = origins.isEmpty() ? 0 : origins.get(Integer.toString(slot - 1)).getX();
+            int x = eastEdge - size.width;
+            if (x < -29_999_984 || size.height > room.getHeight()) {
+                return -1;
+            }
+            origins.put(Integer.toString(slot), new BlockPos(x, room.getMinY(), 0));
+            room.setAttached(ROOM_ORIGINS, Map.copyOf(origins));
+        }
+        if (!size.equals(RoomSize.STANDARD) && !size.equals(RoomSize.LEGACY)) {
+            var sizes = new HashMap<>(room.getAttachedOrElse(ROOM_SIZES, Map.of()));
+            sizes.put(Integer.toString(slot), size);
+            room.setAttached(ROOM_SIZES, Map.copyOf(sizes));
+        }
+        var updated = new HashMap<>(slots);
+        updated.put(roomId, slot);
+        room.setAttached(ROOM_SLOTS, Map.copyOf(updated));
+        return slot;
+    }
+
     private record RoomLanding(Vec3 position, Pose pose) {}
 
     private static RoomLanding findRoomLanding(ServerLevel room, int slot, ServerPlayer player) {
@@ -749,8 +897,8 @@ public final class PocketRooms implements ModInitializer {
             }
         }
         RoomSize size = roomSize(room, slot);
-        BlockPos min = corner.offset(1, FLOOR_Y + 1, 1);
-        BlockPos max = corner.offset(size.width - 2, FLOOR_Y + size.height - 2, size.depth - 2);
+        BlockPos min = corner.offset(1, 1, 1);
+        BlockPos max = corner.offset(size.width - 2, size.height - 2, size.depth - 2);
         RoomLanding[] best = new RoomLanding[1];
         room.findBlocksIn(min, max).filterState(BlockState::isAir).forEachUntil((pos, state) -> {
             Vec3 position = supportedAirPosition(room, pos);
@@ -829,29 +977,33 @@ public final class PocketRooms implements ModInitializer {
         return new TeleportTransition(level, position, Vec3.ZERO, yaw, pitch, TeleportTransition.PLACE_PORTAL_TICKET);
     }
 
-    private enum RoomSize implements StringRepresentable {
-        STANDARD("standard", ROOM_SIZE, ROOM_SIZE, ROOM_SIZE),
-        WIDE("wide", 32, ROOM_SIZE, ROOM_SIZE),
-        TALL("tall", ROOM_SIZE, 32, ROOM_SIZE),
-        WIDE_TALL("wide_tall", 32, 32, ROOM_SIZE),
-        LEGACY("legacy", LEGACY_WIDTH, LEGACY_HEIGHT, LEGACY_WIDTH);
+    private record RoomSize(int width, int height, int depth) {
+        private static final RoomSize STANDARD = new RoomSize(ROOM_SIZE, ROOM_SIZE, ROOM_SIZE);
+        private static final RoomSize LEGACY = new RoomSize(LEGACY_WIDTH, LEGACY_HEIGHT, LEGACY_WIDTH);
+        private static final Codec<RoomSize> DIMENSIONS = RecordCodecBuilder.create(instance -> instance.group(
+            Codec.INT.fieldOf("width").forGetter(RoomSize::width), Codec.INT.fieldOf("height").forGetter(RoomSize::height),
+            Codec.INT.fieldOf("depth").forGetter(RoomSize::depth)
+        ).apply(instance, RoomSize::new));
+        private static final Codec<RoomSize> CODEC = Codec.withAlternative(DIMENSIONS, Codec.STRING.comapFlatMap(name -> switch (name) {
+            case "standard" -> DataResult.success(STANDARD);
+            case "legacy" -> DataResult.success(LEGACY);
+            case "wide" -> DataResult.success(new RoomSize(32, 16, 16));
+            case "tall" -> DataResult.success(new RoomSize(16, 32, 16));
+            case "wide_tall" -> DataResult.success(new RoomSize(32, 32, 16));
+            default -> DataResult.error(() -> "Unknown pocket room size: " + name);
+        }, RoomSize::toString)).validate(size -> size.equals(LEGACY) || size.isCraftable()
+            ? DataResult.success(size) : DataResult.error(() -> "Invalid pocket room dimensions: " + size));
 
-        private static final Codec<RoomSize> CODEC = StringRepresentable.fromEnum(RoomSize::values);
-        private final String name;
-        private final int width;
-        private final int height;
-        private final int depth;
-
-        RoomSize(String name, int width, int height, int depth) {
-            this.name = name;
-            this.width = width;
-            this.height = height;
-            this.depth = depth;
+        private boolean isCraftable() {
+            return validAxis(width) && validAxis(height) && validAxis(depth);
         }
 
-        @Override
-        public String getSerializedName() {
-            return name;
+        private static boolean validAxis(int axis) {
+            return axis >= ROOM_SIZE && axis <= MAX_ROOM_SIZE && Integer.bitCount(axis) == 1;
+        }
+
+        private int chunkCount() {
+            return (width + ROOM_SIZE - 1) / ROOM_SIZE * ((depth + ROOM_SIZE - 1) / ROOM_SIZE);
         }
     }
 
@@ -882,24 +1034,30 @@ public final class PocketRooms implements ModInitializer {
         }
 
         private static RoomSize resultSize(CraftingInput input) {
-            if (input.width() > 2 || input.height() > 2 || input.width() * input.height() < 2) {
+            int width = input.width();
+            int height = input.height();
+            boolean depth = width == 3 && height == 1 && input.getItem(1).isEmpty();
+            boolean allAxes = width == 3 && height == 3;
+            if (!depth && !allAxes && (width > 2 || height > 2 || width * height < 2)) {
                 return null;
             }
             RoomSize size = input.getItem(0).getOrDefault(ROOM_SIZE_COMPONENT, RoomSize.STANDARD);
-            for (int i = 0; i < input.width() * input.height(); i++) {
+            for (int i = 0; i < width * height; i++) {
+                if (depth && i == 1) {
+                    continue;
+                }
                 ItemStack stack = input.getItem(i);
                 if (!stack.is(DOORWAY.asItem()) || stack.has(ROOM_ID) || stack.has(ROOM_GATEWAY)
-                    || stack.getOrDefault(ROOM_SIZE_COMPONENT, RoomSize.STANDARD) != size) {
+                    || !stack.getOrDefault(ROOM_SIZE_COMPONENT, RoomSize.STANDARD).equals(size)) {
                     return null;
                 }
             }
-            if (size == RoomSize.LEGACY || size.width * input.width() > 32 || size.height * input.height() > 32) {
+            if (!size.isCraftable()) {
                 return null;
             }
-            if (size.width * input.width() == ROOM_SIZE) {
-                return RoomSize.TALL;
-            }
-            return size.height * input.height() == ROOM_SIZE ? RoomSize.WIDE : RoomSize.WIDE_TALL;
+            RoomSize result = new RoomSize(size.width * (allAxes ? 2 : depth ? 1 : width),
+                size.height * (allAxes ? 2 : height), size.depth * (depth || allAxes ? 2 : 1));
+            return result.isCraftable() ? result : null;
         }
     }
 
@@ -943,7 +1101,7 @@ public final class PocketRooms implements ModInitializer {
         RoomSize size = roomSize(level, slot);
         BlockPos local = pos.subtract(roomCorner(level, slot));
         return local.getX() > 0 && local.getX() < size.width - 1 && local.getZ() > 0 && local.getZ() < size.depth - 1
-            && local.getY() > FLOOR_Y && local.getY() < FLOOR_Y + size.height - 1;
+            && local.getY() > 0 && local.getY() < size.height - 1;
     }
 
     private static final class DoorwayBlock extends Block implements EntityBlock {
@@ -1031,7 +1189,7 @@ public final class PocketRooms implements ModInitializer {
         protected void saveAdditional(ValueOutput output) {
             super.saveAdditional(output);
             output.store("room_id", UUIDUtil.STRING_CODEC, roomId);
-            if (size != RoomSize.STANDARD) {
+            if (!size.equals(RoomSize.STANDARD)) {
                 output.store("room_size", RoomSize.CODEC, size);
             }
             if (gateway) {

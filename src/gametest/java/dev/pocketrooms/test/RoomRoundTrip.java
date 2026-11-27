@@ -65,6 +65,7 @@ public final class RoomRoundTrip implements FabricClientGameTest {
 
     @Override
     public void runTest(ClientGameTestContext context) {
+        verifyMaxRoom(context);
         TestWorldSave save;
         try (var world = context.worldBuilder().create()) {
             save = world.getWorldSave();
@@ -196,6 +197,83 @@ public final class RoomRoundTrip implements FabricClientGameTest {
         LoggerFactory.getLogger(RoomRoundTrip.class).info("Pocket Rooms isolation, save/reload, relocation, and nested doorways passed");
     }
 
+    private static void verifyMaxRoom(ClientGameTestContext context) {
+        var key = ResourceKey.create(Registries.DIMENSION, NETHER_ROOM);
+        BlockPos table = new BlockPos(0, 201, 1);
+        BlockPos deepExit = new BlockPos(-12, 1, 2);
+        BlockPos maxExit = new BlockPos(-268, 1, 2);
+        BlockPos farFloor = new BlockPos(-18, 0, 254);
+        BlockPos farCeiling = farFloor.above(255);
+        try (var world = context.worldBuilder().create()) {
+            var server = world.getServer();
+            prepareExterior(context, server, Level.NETHER);
+            server.runCommand("execute in minecraft:the_nether run setblock 0 201 1 minecraft:crafting_table");
+            server.runCommand("execute in minecraft:the_nether run fillbiome 0 196 0 15 207 15 minecraft:warped_forest");
+            server.runCommand("gamemode survival @a");
+
+            craftDoorway(context, server, table, "16 × 16 × 32", "5880", 0, 2);
+            placeHeldDoorway(context, server, FIRST_NEW_DOORWAY);
+            BlockPos outside = teleportToEntrance(context, server, FIRST_NEW_DOORWAY, 0);
+            rightClickBlock(context, FIRST_NEW_DOORWAY);
+            server.waitFor(game -> BuiltInRegistries.BLOCK.getKey(game.getLevel(key).getBlockState(deepExit).getBlock())
+                .equals(DOORWAY), 1200);
+            rightClickBlock(context, FIRST_NEW_DOORWAY);
+            waitForPosition(context, NETHER_ROOM, deepExit.offset(0, 0, 3));
+            rightClickBlock(context, deepExit);
+            waitForPosition(context, Level.NETHER.identifier(), outside);
+
+            server.runCommand("item replace entity @a weapon.mainhand with pocket_rooms:doorway[pocket_rooms:room_size=wide]");
+            expectSizeTooltip(context, "32 × 16 × 16", "5880");
+            server.runCommand("item replace entity @a weapon.mainhand with pocket_rooms:doorway[pocket_rooms:room_size={width:128,height:128,depth:128}]");
+            expectSizeTooltip(context, "128 × 128 × 128", "2000376");
+            craftDoorway(context, server, table, "256 × 256 × 256", "16387064", 0, 1, 2, 3, 4, 5, 6, 7, 8);
+            teleportToEntrance(context, server, table, 3);
+            rightClickBlock(context, table);
+            context.waitFor(client -> client.player.containerMenu instanceof CraftingMenu);
+            server.runOnServer(game -> {
+                var player = game.getPlayerList().getPlayers().getFirst();
+                var menu = (CraftingMenu) player.containerMenu;
+                var slots = menu.getInputGridSlots();
+                slots.get(0).set(player.getMainHandItem().copy());
+                slots.get(1).set(player.getMainHandItem().copy());
+                if (menu.getResultSlot().hasItem()) {
+                    throw new AssertionError("A recipe exceeded the 256-block axis cap");
+                }
+                slots.get(1).set(new ItemStack(player.getMainHandItem().getItem()));
+                if (menu.getResultSlot().hasItem()) {
+                    throw new AssertionError("A recipe accepted mismatched doorway sizes");
+                }
+                slots.get(0).set(ItemStack.EMPTY);
+                slots.get(1).set(ItemStack.EMPTY);
+            });
+            context.runOnClient(client -> client.player.closeContainer());
+            placeHeldDoorway(context, server, SECOND_NEW_DOORWAY);
+            outside = teleportToEntrance(context, server, SECOND_NEW_DOORWAY, 0);
+            rightClickBlock(context, SECOND_NEW_DOORWAY);
+            server.waitFor(game -> BuiltInRegistries.BLOCK.getKey(game.getLevel(key).getBlockState(maxExit).getBlock())
+                .equals(DOORWAY), 2400);
+            server.runOnServer(game -> {
+                var room = game.getLevel(key);
+                if (!room.getBlockState(farFloor).is(Blocks.BEDROCK) || !room.getBlockState(farCeiling).is(Blocks.BARRIER)
+                    || !room.getBlockState(new BlockPos(-17, 128, 100)).is(Blocks.BARRIER)
+                    || !room.isEmptyBlock(new BlockPos(-256, 128, 16))
+                    || !room.getBiome(farCeiling).is(Biomes.WARPED_FOREST)) {
+                    throw new AssertionError("Max room bounds, interior, or inherited biome are incorrect");
+                }
+            });
+            rightClickBlock(context, SECOND_NEW_DOORWAY);
+            waitForPosition(context, NETHER_ROOM, maxExit.offset(0, 0, 3));
+            rightClickBlock(context, maxExit);
+            waitForPosition(context, Level.NETHER.identifier(), outside);
+            server.runCommand("pocketrooms reset confirm");
+            server.waitFor(game -> {
+                var room = game.getLevel(key);
+                return room.isEmptyBlock(farFloor) && room.isEmptyBlock(farCeiling) && room.getBiome(farCeiling).is(Biomes.THE_VOID);
+            }, 2400);
+        }
+        LoggerFactory.getLogger(RoomRoundTrip.class).info("Pocket Rooms depth recipe, full-grid recipe, Nether max room, and reset passed");
+    }
+
     private static void verifyExpandedRooms(ClientGameTestContext context) {
         TestWorldSave save;
         BlockPos table = new BlockPos(0, 201, 1);
@@ -268,8 +346,10 @@ public final class RoomRoundTrip implements FabricClientGameTest {
             var player = game.getPlayerList().getPlayers().getFirst();
             var menu = (CraftingMenu) player.containerMenu;
             var doorway = BuiltInRegistries.ITEM.getValue(DOORWAY);
+            ItemStack ingredient = player.getMainHandItem().is(doorway) ? player.getMainHandItem() : new ItemStack(doorway);
+            player.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
             for (int slot : slots) {
-                menu.getInputGridSlots().get(slot).set(new ItemStack(doorway));
+                menu.getInputGridSlots().get(slot).set(ingredient.copyWithCount(1));
             }
             menu.clicked(0, 0, ContainerInput.PICKUP, player);
             if (!menu.getCarried().is(doorway) || menu.getInputGridSlots().stream().anyMatch(slot -> slot.hasItem())) {

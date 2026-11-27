@@ -41,11 +41,9 @@ final class RoomItemTransfer {
         Registry.register(BuiltInRegistries.TICKET_TYPE, id("automation"), ROOM_TICKET);
     }
 
-    static void keepTicking(ServerLevel room, BlockPos corner, int width) {
-        for (int offset = 0; offset < width; offset += 16) {
-            room.getChunkSource().addTicket(new Ticket(ROOM_TICKET, ChunkLevel.byStatus(FullChunkStatus.ENTITY_TICKING)),
-                ChunkPos.containing(corner.offset(offset, 0, 0)));
-        }
+    static void keepTicking(ServerLevel room, BlockPos chunk) {
+        room.getChunkSource().addTicket(new Ticket(ROOM_TICKET, ChunkLevel.byStatus(FullChunkStatus.ENTITY_TICKING)),
+            ChunkPos.containing(chunk));
     }
 
     static void clearBuffers(ServerLevel room) {
