@@ -121,6 +121,9 @@ public final class PocketRooms implements ModInitializer {
         AttachmentRegistry.createPersistent(id("room_sizes"), Codec.unboundedMap(Codec.STRING, RoomSize.CODEC));
     private static final AttachmentType<Map<String, BlockPos>> ROOM_ORIGINS =
         AttachmentRegistry.createPersistent(id("room_origins"), Codec.unboundedMap(Codec.STRING, BlockPos.CODEC));
+    private static final AttachmentType<PocketRoomLayout.Cursor> ROOM_CURSOR =
+        AttachmentRegistry.createPersistent(id("room_cursor"), PocketRoomLayout.Cursor.CODEC);
+    private static final AttachmentType<PocketRoomLayout> ROOM_LAYOUT = AttachmentRegistry.create(id("room_layout"));
     private static final AttachmentType<Map<String, Integer>> ROOM_FLOORS =
         AttachmentRegistry.createPersistent(id("room_floors"), Codec.unboundedMap(Codec.STRING, Codec.INT));
     private static final AttachmentType<Map<UUID, RoomBuild>> ROOM_BUILDS =
@@ -320,6 +323,8 @@ public final class PocketRooms implements ModInitializer {
         room.removeAttached(ROOM_SLOTS);
         room.removeAttached(ROOM_SIZES);
         room.removeAttached(ROOM_ORIGINS);
+        room.removeAttached(ROOM_CURSOR);
+        room.removeAttached(ROOM_LAYOUT);
         room.removeAttached(ROOM_FLOORS);
         room.removeAttached(ROOM_BUILDS);
         room.removeAttached(LAST_LEGACY_SLOT);
@@ -509,16 +514,6 @@ public final class PocketRooms implements ModInitializer {
             .mapToInt(Integer::intValue).filter(value -> value > slot).min().orElse(-1);
     }
 
-    private static int nextRoomSlot(Level level, int slot) {
-        int firstModernSlot = lastLegacySlot(level) + 1;
-        // A wide room at the end of a row can extend one chunk beyond the grid's usual edge.
-        if (slot >= firstModernSlot && (slot - firstModernSlot) % GRID_WIDTH < GRID_WIDTH - 1
-            && roomSize(level, slot).width > ROOM_SIZE) {
-            return slot + 2;
-        }
-        return slot + 1;
-    }
-
     private static UUID roomIdAt(Level level, int slot) {
         if (slot == 0) {
             return LEGACY_ROOM_ID;
@@ -528,48 +523,34 @@ public final class PocketRooms implements ModInitializer {
     }
 
     private static int roomSlotAt(Level level, BlockPos pos) {
-        if (!isPocketDimension(level.dimension())) {
-            return -1;
+        return level instanceof ServerLevel room && isPocketDimension(room.dimension()) ? roomLayout(room).roomAt(pos) : -1;
+    }
+
+    private static PocketRoomLayout roomLayout(ServerLevel room) {
+        var layout = room.getAttached(ROOM_LAYOUT);
+        if (layout != null) {
+            return layout;
         }
-        if (pos.getX() < 0) {
-            for (var entry : level.getAttachedOrElse(ROOM_ORIGINS, Map.of()).entrySet()) {
-                BlockPos corner = entry.getValue();
-                int slot = Integer.parseInt(entry.getKey());
-                RoomSize size = roomSize(level, slot);
-                if (pos.getX() >= corner.getX() && pos.getX() < corner.getX() + size.width
-                    && pos.getZ() >= corner.getZ() && pos.getZ() < corner.getZ() + size.depth) {
-                    return slot;
-                }
-            }
-            return -1;
+        layout = new PocketRoomLayout();
+        for (int slot : room.getAttachedOrElse(ROOM_SLOTS, Map.of()).values()) {
+            RoomSize size = roomSize(room, slot);
+            layout.add(slot, roomCorner(room, slot), size.width, size.depth);
         }
-        int lastLegacy = lastLegacySlot(level);
-        boolean legacy = lastLegacy >= 0 && pos.getZ() >= 0;
-        int spacing = legacy ? LEGACY_SPACING : ROOM_SIZE;
-        int column = Math.floorDiv(pos.getX(), spacing);
-        int row = lastLegacy >= 0 && !legacy ? -Math.floorDiv(pos.getZ(), spacing) - 1
-            : Math.floorDiv(pos.getZ(), spacing);
-        if (column < 0 || column > GRID_WIDTH || row < 0 || row >= GRID_WIDTH) {
-            return -1;
+        if (room.dimension().equals(ROOMS) && (lastLegacySlot(room) >= 0
+            || room.getAttachedOrElse(ROOM_GATEWAYS, Map.of()).containsKey(LEGACY_ROOM_ID)
+            || room.getAttachedOrElse(ROOM_ORIGINS, Map.of()).containsKey("0")
+            || room.getAttachedOrElse(ROOM_FLOORS, Map.of()).containsKey("0"))) {
+            RoomSize size = roomSize(room, 0);
+            layout.add(0, roomCorner(room, 0), size.width, size.depth);
         }
-        int slot = row * GRID_WIDTH + column;
-        if (legacy) {
-            return column < GRID_WIDTH && slot <= lastLegacy ? slot : -1;
-        }
-        slot += lastLegacy + 1;
-        if (column > 0 && slot <= EXTENDED_SLOT_START && roomSize(level, slot - 1).width > ROOM_SIZE) {
-            return slot - 1;
-        }
-        if (column == GRID_WIDTH || slot >= EXTENDED_SLOT_START) {
-            return -1;
-        }
-        return (slot == 0 && level.dimension().equals(ROOMS))
-            || level.getAttachedOrElse(ROOM_SLOTS, Map.of()).containsValue(slot) ? slot : -1;
+        room.setAttached(ROOM_LAYOUT, layout);
+        return layout;
     }
 
     private static BlockPos roomCorner(Level level, int slot) {
-        if (slot >= EXTENDED_SLOT_START) {
-            return level.getAttachedOrElse(ROOM_ORIGINS, Map.of()).get(Integer.toString(slot));
+        BlockPos stored = level.getAttachedOrElse(ROOM_ORIGINS, Map.of()).get(Integer.toString(slot));
+        if (stored != null) {
+            return stored;
         }
         int floor = level.getAttachedOrElse(ROOM_FLOORS, Map.of()).getOrDefault(Integer.toString(slot), FLOOR_Y);
         int lastLegacy = lastLegacySlot(level);
@@ -644,7 +625,7 @@ public final class PocketRooms implements ModInitializer {
             return true;
         }
         RoomSize size = roomSize(room, slot);
-        if (slot >= EXTENDED_SLOT_START) {
+        if (size.width > 32 || size.height > 32 || size.depth > ROOM_SIZE) {
             if (!room.getAttachedOrElse(ROOM_BUILDS, Map.of()).containsKey(roomId)) {
                 saveRoomBuild(room, roomId, new RoomBuild(biome.unwrapKey().orElseThrow(), 0));
             }
@@ -815,6 +796,7 @@ public final class PocketRooms implements ModInitializer {
             int existingRooms = room.getAttachedOrElse(ROOM_SLOTS, Map.of()).size();
             boolean hasLegacyRooms = existingRooms > 0 || room.getBlockState(ARRIVAL.below().above(FLOOR_Y)).is(Blocks.BEDROCK);
             room.setAttached(LAST_LEGACY_SLOT, hasLegacyRooms ? existingRooms : -1);
+            room.removeAttached(ROOM_LAYOUT);
         }
 
         int slot = 0;
@@ -827,12 +809,19 @@ public final class PocketRooms implements ModInitializer {
                     return;
                 }
             }
-        } else if (!room.getAttachedOrElse(ROOM_FLOORS, Map.of()).containsKey("0")
+        } else if (!room.getAttachedOrElse(ROOM_ORIGINS, Map.of()).containsKey("0")
+            && !room.getAttachedOrElse(ROOM_FLOORS, Map.of()).containsKey("0")
             && !room.getAttachedOrElse(ROOM_GATEWAYS, Map.of()).containsKey(roomId)) {
             BlockPos oldCorner = roomCorner(room, slot);
+            RoomSize size = roomSize(room, slot);
             if (!room.getBlockState(oldCorner.offset(ARRIVAL).below()).is(Blocks.BEDROCK)
                 && !room.getBlockState(oldCorner.offset(EXIT)).is(DOORWAY)) {
-                saveRoomFloor(room, slot);
+                if (!reserveFootprint(room, slot, size)) {
+                    player.sendOverlayMessage(Component.translatable("message.pocket_rooms.no_slots"));
+                    return;
+                }
+            } else {
+                roomLayout(room).add(slot, oldCorner, size.width, size.depth);
             }
         }
 
@@ -864,43 +853,38 @@ public final class PocketRooms implements ModInitializer {
     }
 
     private static int allocateRoom(ServerLevel room, UUID roomId, RoomSize size) {
-        var slots = room.getAttachedOrElse(ROOM_SLOTS, Map.of());
-        int slot;
-        if (size.width <= 32 && size.height <= 32 && size.depth == ROOM_SIZE) {
-            int last = slots.values().stream().mapToInt(Integer::intValue).filter(value -> value < EXTENDED_SLOT_START)
-                .max().orElse(0);
-            slot = last == 0 ? 1 : nextRoomSlot(room, last);
-            if (slot >= EXTENDED_SLOT_START) {
-                return -1;
-            }
-            saveRoomFloor(room, slot);
-        } else {
-            // Place larger footprints edge to edge west of the original grid.
-            var origins = new HashMap<>(room.getAttachedOrElse(ROOM_ORIGINS, Map.of()));
-            slot = EXTENDED_SLOT_START + origins.size();
-            int eastEdge = origins.isEmpty() ? 0 : origins.get(Integer.toString(slot - 1)).getX();
-            int x = eastEdge - size.width;
-            if (x < -29_999_984 || size.height > room.getHeight()) {
-                return -1;
-            }
-            origins.put(Integer.toString(slot), new BlockPos(x, room.getMinY(), 0));
-            room.setAttached(ROOM_ORIGINS, Map.copyOf(origins));
+        var origins = room.getAttachedOrElse(ROOM_ORIGINS, Map.of());
+        int slot = EXTENDED_SLOT_START + origins.size() - (origins.containsKey("0") ? 1 : 0);
+        if (!reserveFootprint(room, slot, size)) {
+            return -1;
         }
         if (!size.equals(RoomSize.STANDARD) && !size.equals(RoomSize.LEGACY)) {
             var sizes = new HashMap<>(room.getAttachedOrElse(ROOM_SIZES, Map.of()));
             sizes.put(Integer.toString(slot), size);
             room.setAttached(ROOM_SIZES, Map.copyOf(sizes));
         }
-        var updated = new HashMap<>(slots);
+        var updated = new HashMap<>(room.getAttachedOrElse(ROOM_SLOTS, Map.of()));
         updated.put(roomId, slot);
         room.setAttached(ROOM_SLOTS, Map.copyOf(updated));
         return slot;
     }
 
-    private static void saveRoomFloor(ServerLevel room, int slot) {
-        var floors = new HashMap<>(room.getAttachedOrElse(ROOM_FLOORS, Map.of()));
-        floors.put(Integer.toString(slot), room.getMinY());
-        room.setAttached(ROOM_FLOORS, Map.copyOf(floors));
+    private static boolean reserveFootprint(ServerLevel room, int slot, RoomSize size) {
+        if (size.height > room.getHeight()) {
+            return false;
+        }
+        var layout = roomLayout(room);
+        var placement = layout.find(PocketRoomLayout.Border.inside(room.getWorldBorder()), room.getAttached(ROOM_CURSOR),
+            size.width, size.depth, room.getMinY());
+        if (placement == null) {
+            return false;
+        }
+        var origins = new HashMap<>(room.getAttachedOrElse(ROOM_ORIGINS, Map.of()));
+        origins.put(Integer.toString(slot), placement.corner());
+        room.setAttached(ROOM_ORIGINS, Map.copyOf(origins));
+        room.setAttached(ROOM_CURSOR, placement.next());
+        layout.add(slot, placement.corner(), size.width, size.depth);
+        return true;
     }
 
     private record RoomLanding(Vec3 position, Pose pose) {}

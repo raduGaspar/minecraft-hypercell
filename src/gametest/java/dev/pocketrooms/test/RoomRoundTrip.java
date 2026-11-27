@@ -65,11 +65,13 @@ public final class RoomRoundTrip implements FabricClientGameTest {
 
     @Override
     public void runTest(ClientGameTestContext context) {
+        verifyDefaultBorder(context);
         verifyMaxRoom(context);
         TestWorldSave save;
         try (var world = context.worldBuilder().create()) {
             save = world.getWorldSave();
             var server = world.getServer();
+            setPocketBorder(server, ROOM, 0, 0, 128);
             verifyWardenLoot(server);
             try {
                 server.runCommand("fill -2 200 -2 8 200 5 minecraft:stone");
@@ -197,15 +199,41 @@ public final class RoomRoundTrip implements FabricClientGameTest {
         LoggerFactory.getLogger(RoomRoundTrip.class).info("Pocket Rooms isolation, save/reload, relocation, and nested doorways passed");
     }
 
+    private static void verifyDefaultBorder(ClientGameTestContext context) {
+        try (var world = context.worldBuilder().create()) {
+            var server = world.getServer();
+            server.runCommand("worldborder set 128");
+            server.runCommand("fill -2 200 -2 8 200 5 minecraft:stone");
+            teleportToEntrance(context, server, FIRST_NEW_DOORWAY, 0);
+            placeDoorway(context, server, SECOND_NEW_DOORWAY);
+            BlockPos outside = teleportToEntrance(context, server, SECOND_NEW_DOORWAY, 0);
+            rightClickBlock(context, SECOND_NEW_DOORWAY);
+            int northwest = -29_999_984;
+            waitForPosition(context, ROOM, new BlockPos(northwest + 4, -63, northwest + 5));
+            rightClickBlock(context, new BlockPos(northwest + 4, -63, northwest + 2));
+            waitForPosition(context, Level.OVERWORLD.identifier(), outside);
+        }
+        LoggerFactory.getLogger(RoomRoundTrip.class).info("Pocket Rooms default northwest corner and independent border passed");
+    }
+
+    private static void setPocketBorder(TestServerContext server, Identifier dimension, int west, int north, int size) {
+        server.runOnServer(game -> {
+            var border = game.getLevel(ResourceKey.create(Registries.DIMENSION, dimension)).getWorldBorder();
+            border.setCenter(west + size / 2.0, north + size / 2.0);
+            border.setSize(size);
+        });
+    }
+
     private static void verifyMaxRoom(ClientGameTestContext context) {
         var key = ResourceKey.create(Registries.DIMENSION, NETHER_ROOM);
         BlockPos table = new BlockPos(0, 201, 1);
-        BlockPos deepExit = new BlockPos(-12, 1, 2);
-        BlockPos maxExit = new BlockPos(-268, 1, 2);
-        BlockPos farFloor = new BlockPos(-18, 0, 254);
+        BlockPos deepExit = new BlockPos(-268, 1, 2);
+        BlockPos maxExit = new BlockPos(-252, 1, 2);
+        BlockPos farFloor = new BlockPos(-2, 0, 254);
         BlockPos farCeiling = farFloor.above(255);
         try (var world = context.worldBuilder().create()) {
             var server = world.getServer();
+            setPocketBorder(server, NETHER_ROOM, -272, 0, 288);
             prepareExterior(context, server, Level.NETHER);
             server.runCommand("execute in minecraft:the_nether run setblock 0 201 1 minecraft:crafting_table");
             server.runCommand("execute in minecraft:the_nether run fillbiome 0 196 0 15 207 15 minecraft:warped_forest");
@@ -255,8 +283,8 @@ public final class RoomRoundTrip implements FabricClientGameTest {
             server.runOnServer(game -> {
                 var room = game.getLevel(key);
                 if (!room.getBlockState(farFloor).is(Blocks.BEDROCK) || !room.getBlockState(farCeiling).is(Blocks.BARRIER)
-                    || !room.getBlockState(new BlockPos(-17, 128, 100)).is(Blocks.BARRIER)
-                    || !room.isEmptyBlock(new BlockPos(-256, 128, 16))
+                    || !room.getBlockState(new BlockPos(-1, 128, 100)).is(Blocks.BARRIER)
+                    || !room.isEmptyBlock(new BlockPos(-240, 128, 16))
                     || !room.getBiome(farCeiling).is(Biomes.WARPED_FOREST)) {
                     throw new AssertionError("Max room bounds, interior, or inherited biome are incorrect");
                 }
@@ -281,6 +309,7 @@ public final class RoomRoundTrip implements FabricClientGameTest {
         try (var world = context.worldBuilder().create()) {
             save = world.getWorldSave();
             var server = world.getServer();
+            setPocketBorder(server, ROOM, 16, 0, 80);
             server.runCommand("fill -2 200 -2 8 200 5 minecraft:stone");
             server.runCommand("setblock 0 201 1 minecraft:crafting_table");
             server.runCommand("gamemode survival @a");
@@ -290,6 +319,16 @@ public final class RoomRoundTrip implements FabricClientGameTest {
             craftDoorway(context, server, table, "32 × 16 × 16", "5880", 0, 1);
             placeHeldDoorway(context, server, FIRST_NEW_DOORWAY);
             context.waitFor(client -> client.player.getMainHandItem().isEmpty());
+            setPocketBorder(server, ROOM, 16, 0, 16);
+            teleportToEntrance(context, server, FIRST_NEW_DOORWAY, 0);
+            rightClickBlock(context, FIRST_NEW_DOORWAY);
+            context.waitTicks(5);
+            server.runOnServer(game -> {
+                if (game.getPlayerList().getPlayers().getFirst().level() != game.overworld()) {
+                    throw new AssertionError("A room larger than the pocket border opened");
+                }
+            });
+            setPocketBorder(server, ROOM, 16, 0, 80);
             visitRoom(context, server, FIRST_NEW_DOORWAY, 16, Blocks.AIR, false);
 
             craftDoorway(context, server, table, "16 × 32 × 16", "5880", 0, 3);
@@ -313,6 +352,15 @@ public final class RoomRoundTrip implements FabricClientGameTest {
                 }
             });
             server.runCommand("execute in pocket_rooms:rooms run setblock 85 -43 5 minecraft:diamond_block");
+            placeDoorway(context, server, MOVED_LEGACY_DOORWAY);
+            BlockPos outside = teleportToEntrance(context, server, MOVED_LEGACY_DOORWAY, 0);
+            rightClickBlock(context, MOVED_LEGACY_DOORWAY);
+            waitForPosition(context, ROOM, new BlockPos(20, -63, 21));
+            rightClickBlock(context, new BlockPos(20, -63, 18));
+            waitForPosition(context, Level.OVERWORLD.identifier(), outside);
+            mineDoorway(context, server, MOVED_LEGACY_DOORWAY);
+            server.runCommand("clear @a pocket_rooms:doorway");
+            context.waitFor(client -> client.player.getMainHandItem().isEmpty());
         }
         try (var world = save.open()) {
             var server = world.getServer();
@@ -413,24 +461,24 @@ public final class RoomRoundTrip implements FabricClientGameTest {
         BlockPos outside = new BlockPos(4, 201, 0);
         context.runOnClient(client -> client.player.connection.sendCommand("pocketrooms exit"));
         waitForPosition(context, Level.OVERWORLD.identifier(), outside);
-        server.runCommand("execute in pocket_rooms:rooms run fill 17 -63 1 30 -50 14 minecraft:stone replace minecraft:air");
-        server.runCommand("execute in pocket_rooms:rooms run fill 24 -54 8 24 -53 8 minecraft:air");
+        server.runCommand("execute in pocket_rooms:rooms run fill 1 -63 1 14 -50 14 minecraft:stone replace minecraft:air");
+        server.runCommand("execute in pocket_rooms:rooms run fill 8 -54 8 8 -53 8 minecraft:air");
 
-        BlockPos gap = new BlockPos(24, -54, 8);
+        BlockPos gap = new BlockPos(8, -54, 8);
         rightClickBlock(context, SECOND_NEW_DOORWAY);
         waitForPosition(context, ROOM, gap);
         context.waitFor(client -> client.player.getPose() == Pose.STANDING);
         context.runOnClient(client -> client.player.connection.sendCommand("pocketrooms exit"));
         waitForPosition(context, Level.OVERWORLD.identifier(), outside);
 
-        server.runCommand("execute in pocket_rooms:rooms run setblock 24 -53 8 minecraft:stone");
+        server.runCommand("execute in pocket_rooms:rooms run setblock 8 -53 8 minecraft:stone");
         rightClickBlock(context, SECOND_NEW_DOORWAY);
         waitForPosition(context, ROOM, gap);
         context.waitFor(client -> client.player.getPose() == Pose.SWIMMING);
         context.runOnClient(client -> client.player.connection.sendCommand("pocketrooms exit"));
         waitForPosition(context, Level.OVERWORLD.identifier(), outside);
 
-        server.runCommand("execute in pocket_rooms:rooms run setblock 24 -54 8 minecraft:stone");
+        server.runCommand("execute in pocket_rooms:rooms run setblock 8 -54 8 minecraft:stone");
         rightClickBlock(context, SECOND_NEW_DOORWAY);
         context.waitTicks(10);
         server.runOnServer(game -> {
@@ -485,23 +533,23 @@ public final class RoomRoundTrip implements FabricClientGameTest {
             }
         });
         rightClickBlock(context, SECOND_NEW_DOORWAY);
-        waitForPosition(context, ROOM, ARRIVAL_FLOOR.offset(FIRST_ROOM, 1, 0));
+        waitForPosition(context, ROOM, ARRIVAL_FLOOR.above());
         server.runOnServer(game -> {
             var room = game.getLevel(key);
-            verifyBiome(room, FIRST_ROOM, Biomes.OCEAN);
-            var input = ItemStorage.SIDED.find(room, INNER_DOORWAY.offset(FIRST_ROOM, 0, 0), Direction.DOWN);
+            verifyBiome(room, 0, Biomes.OCEAN);
+            var input = ItemStorage.SIDED.find(room, INNER_DOORWAY, Direction.DOWN);
             if (input == null || input.nonEmptyViews().iterator().hasNext()) {
                 throw new AssertionError("Fresh room has no gateway or still contains the old input buffer");
             }
         });
-        context.waitFor(client -> client.level.getBlockState(new BlockPos(20, -49, 5)).is(Blocks.BARRIER));
-        rightClickBlock(context, INNER_DOORWAY.offset(FIRST_ROOM, 0, 0));
+        context.waitFor(client -> client.level.getBlockState(new BlockPos(4, -49, 5)).is(Blocks.BARRIER));
+        rightClickBlock(context, INNER_DOORWAY);
         waitForPosition(context, Level.OVERWORLD.identifier(), outside);
 
         server.runCommand("pocketrooms reset confirm");
-        server.waitFor(game -> game.getLevel(key).getBlockState(INNER_DOORWAY.offset(FIRST_ROOM, 0, 0)).isAir());
+        server.waitFor(game -> game.getLevel(key).getBlockState(INNER_DOORWAY).isAir());
         rightClickBlock(context, SECOND_NEW_DOORWAY);
-        waitForPosition(context, ROOM, ARRIVAL_FLOOR.offset(FIRST_ROOM, 1, 0));
+        waitForPosition(context, ROOM, ARRIVAL_FLOOR.above());
         LoggerFactory.getLogger(RoomRoundTrip.class).info("Pocket Rooms give and reset commands passed");
     }
 
@@ -604,6 +652,7 @@ public final class RoomRoundTrip implements FabricClientGameTest {
     private static void verifyLegacyLayout(ClientGameTestContext context) {
         try (var world = context.worldBuilder().create()) {
             var server = world.getServer();
+            setPocketBorder(server, ROOM, 0, 0, 128);
             var key = ResourceKey.create(Registries.DIMENSION, ROOM);
             server.runCommand("execute in pocket_rooms:rooms run forceload add 0 0");
             server.waitFor(game -> game.getLevel(key).isLoaded(ARRIVAL_FLOOR));
@@ -624,9 +673,9 @@ public final class RoomRoundTrip implements FabricClientGameTest {
 
             outside = teleportToEntrance(context, server, FIRST_NEW_DOORWAY, 0);
             rightClickBlock(context, FIRST_NEW_DOORWAY);
-            waitForPosition(context, ROOM, ARRIVAL_FLOOR.offset(0, 1, -16));
-            context.waitFor(client -> client.level.getBlockState(new BlockPos(4, -49, -11)).is(Blocks.BARRIER));
-            rightClickBlock(context, INNER_DOORWAY.offset(0, 0, -16));
+            waitForPosition(context, ROOM, ARRIVAL_FLOOR.offset(FIRST_ROOM, 1, 0));
+            context.waitFor(client -> client.level.getBlockState(new BlockPos(20, -49, 5)).is(Blocks.BARRIER));
+            rightClickBlock(context, INNER_DOORWAY.offset(FIRST_ROOM, 0, 0));
             waitForPosition(context, Level.OVERWORLD.identifier(), outside);
             verifyDimensionRooms(context, server);
         }
@@ -637,6 +686,8 @@ public final class RoomRoundTrip implements FabricClientGameTest {
         BlockPos exit = new BlockPos(FIRST_ROOM + 4, 1, 2);
         BlockPos marker = new BlockPos(FIRST_ROOM + 2, 1, 5);
         BlockPos outside = new BlockPos(4, 201, 0);
+        setPocketBorder(server, NETHER_ROOM, 16, 0, 128);
+        setPocketBorder(server, END_ROOM, 16, 0, 128);
 
         prepareExterior(context, server, Level.NETHER);
         placeDoorway(context, server, SECOND_NEW_DOORWAY);

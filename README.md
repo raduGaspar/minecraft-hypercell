@@ -39,6 +39,13 @@ and interior block count. New rooms begin at the pocket dimension's minimum
 build height. Rooms beyond 32 × 32 × 16 generate over multiple ticks. Use
 their entrance again after the room is ready.
 
+New layouts start at the northwest corner of the pocket dimension's own
+world border, rounded inward to a chunk boundary. Rooms fill each row toward
+the east and wrap south. The border is visible and can be set independently
+for each pocket dimension with `/execute in pocket_rooms:rooms run worldborder`.
+Changing a border affects new placements. Existing gateways keep their saved
+room coordinates.
+
 If the room-side gateway is lost, use `/pocketrooms recover_gateway` inside
 the room. It places a replacement in a clear spot without overwriting your
 build. `/pocketrooms exit` also returns you along your entry path. Both
@@ -49,9 +56,9 @@ commands are available to regular players.
 Have everyone leave the pocket rooms, then run `/pocketrooms reset confirm`.
 This clears all room blocks, entities, and buffered items across the three
 pocket dimensions. The outside worlds and their doorways stay in place.
-Wait for the reset confirmation, then use any
-outside doorway to create a fresh room. The give and reset commands require
-operator permissions.
+Wait for the reset confirmation, then use any outside doorway to create a
+fresh room. The layout restarts at the current northwest border corner. The
+give and reset commands require operator permissions.
 
 ## Hopper automation
 
