@@ -4,3 +4,7 @@
 /.idea/
 /.vscode/
 *.iml
+
+# Keep the Gradle bootstrap JAR and ignore generated or copied JARs.
+*.jar
+!/gradle/wrapper/gradle-wrapper.jar
