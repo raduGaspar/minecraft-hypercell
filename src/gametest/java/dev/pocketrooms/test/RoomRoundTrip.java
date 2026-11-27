@@ -293,7 +293,7 @@ public final class RoomRoundTrip implements FabricClientGameTest {
             waitForPosition(context, NETHER_ROOM, maxExit.offset(0, 0, 3));
             rightClickBlock(context, maxExit);
             waitForPosition(context, Level.NETHER.identifier(), outside);
-            server.runCommand("pocketrooms reset confirm");
+            server.runCommand("hypercell reset confirm");
             server.waitFor(game -> {
                 var room = game.getLevel(key);
                 return room.isEmptyBlock(farFloor) && room.isEmptyBlock(farCeiling) && room.getBiome(farCeiling).is(Biomes.THE_VOID);
@@ -376,7 +376,7 @@ public final class RoomRoundTrip implements FabricClientGameTest {
             placeHeldDoorway(context, server, MOVED_LEGACY_DOORWAY);
             context.waitFor(client -> client.player.getMainHandItem().isEmpty());
             visitRoom(context, server, MOVED_LEGACY_DOORWAY, 64, Blocks.AIR, false);
-            server.runCommand("pocketrooms reset confirm");
+            server.runCommand("hypercell reset confirm");
             server.waitFor(game -> {
                 var room = game.getLevel(ResourceKey.create(Registries.DIMENSION, ROOM));
                 return room.isEmptyBlock(farSide) && room.getBiome(farSide).is(Biomes.THE_VOID);
@@ -459,7 +459,7 @@ public final class RoomRoundTrip implements FabricClientGameTest {
 
     private static void verifyTightRoomLandings(ClientGameTestContext context, TestServerContext server) {
         BlockPos outside = new BlockPos(4, 201, 0);
-        context.runOnClient(client -> client.player.connection.sendCommand("pocketrooms exit"));
+        context.runOnClient(client -> client.player.connection.sendCommand("hypercell exit"));
         waitForPosition(context, Level.OVERWORLD.identifier(), outside);
         server.runCommand("execute in pocket_rooms:rooms run fill 1 -63 1 14 -50 14 minecraft:stone replace minecraft:air");
         server.runCommand("execute in pocket_rooms:rooms run fill 8 -54 8 8 -53 8 minecraft:air");
@@ -468,14 +468,14 @@ public final class RoomRoundTrip implements FabricClientGameTest {
         rightClickBlock(context, SECOND_NEW_DOORWAY);
         waitForPosition(context, ROOM, gap);
         context.waitFor(client -> client.player.getPose() == Pose.STANDING);
-        context.runOnClient(client -> client.player.connection.sendCommand("pocketrooms exit"));
+        context.runOnClient(client -> client.player.connection.sendCommand("hypercell exit"));
         waitForPosition(context, Level.OVERWORLD.identifier(), outside);
 
         server.runCommand("execute in pocket_rooms:rooms run setblock 8 -53 8 minecraft:stone");
         rightClickBlock(context, SECOND_NEW_DOORWAY);
         waitForPosition(context, ROOM, gap);
         context.waitFor(client -> client.player.getPose() == Pose.SWIMMING);
-        context.runOnClient(client -> client.player.connection.sendCommand("pocketrooms exit"));
+        context.runOnClient(client -> client.player.connection.sendCommand("hypercell exit"));
         waitForPosition(context, Level.OVERWORLD.identifier(), outside);
 
         server.runCommand("execute in pocket_rooms:rooms run setblock 8 -54 8 minecraft:stone");
@@ -492,7 +492,7 @@ public final class RoomRoundTrip implements FabricClientGameTest {
 
     private static void verifyTestCommands(ClientGameTestContext context, TestServerContext server) {
         var key = ResourceKey.create(Registries.DIMENSION, ROOM);
-        server.runCommand("execute as @a run pocketrooms give_gateway");
+        server.runCommand("execute as @a run hypercell give_gateway");
         context.waitFor(client -> BuiltInRegistries.ITEM.getKey(client.player.getMainHandItem().getItem()).equals(DOORWAY));
         server.runCommand("clear @a pocket_rooms:doorway");
         context.waitFor(client -> client.player.getMainHandItem().isEmpty());
@@ -500,13 +500,13 @@ public final class RoomRoundTrip implements FabricClientGameTest {
         BlockPos outside = teleportToEntrance(context, server, SECOND_NEW_DOORWAY, 0);
         rightClickBlock(context, SECOND_NEW_DOORWAY);
         context.waitFor(client -> client.player.level().dimension().identifier().equals(ROOM) && client.player.onGround());
-        server.runCommand("pocketrooms reset confirm");
+        server.runCommand("hypercell reset confirm");
         server.runOnServer(game -> {
             if (!game.getLevel(key).getBlockState(ARRIVAL_FLOOR.offset(SECOND_ROOM, 0, 0)).is(Blocks.BEDROCK)) {
                 throw new AssertionError("Reset erased an occupied room");
             }
         });
-        context.runOnClient(client -> client.player.connection.sendCommand("pocketrooms exit"));
+        context.runOnClient(client -> client.player.connection.sendCommand("hypercell exit"));
         waitForPosition(context, Level.OVERWORLD.identifier(), outside);
         server.runCommand("execute in pocket_rooms:rooms run summon minecraft:armor_stand 35.5 -63 4.5");
         server.runCommand("execute in pocket_rooms:rooms run setblock 36 -61 5 minecraft:air");
@@ -516,7 +516,7 @@ public final class RoomRoundTrip implements FabricClientGameTest {
                 && game.overworld().getBlockEntity(new BlockPos(4, 202, 3)) instanceof Container hopper
                 && source.isEmpty() && hopper.isEmpty());
 
-        server.runCommand("pocketrooms reset confirm");
+        server.runCommand("hypercell reset confirm");
         server.waitFor(game -> {
             var room = game.getLevel(key);
             return room.getBlockState(new BlockPos(36, -60, 5)).isAir()
@@ -546,7 +546,7 @@ public final class RoomRoundTrip implements FabricClientGameTest {
         rightClickBlock(context, INNER_DOORWAY);
         waitForPosition(context, Level.OVERWORLD.identifier(), outside);
 
-        server.runCommand("pocketrooms reset confirm");
+        server.runCommand("hypercell reset confirm");
         server.waitFor(game -> game.getLevel(key).getBlockState(INNER_DOORWAY).isAir());
         rightClickBlock(context, SECOND_NEW_DOORWAY);
         waitForPosition(context, ROOM, ARRIVAL_FLOOR.above());
@@ -638,11 +638,11 @@ public final class RoomRoundTrip implements FabricClientGameTest {
         server.runCommand("clear @a pocket_rooms:doorway");
         context.waitFor(client -> client.player.getMainHandItem().isEmpty());
 
-        context.runOnClient(client -> client.player.connection.sendCommand("pocketrooms exit"));
+        context.runOnClient(client -> client.player.connection.sendCommand("hypercell exit"));
         waitForPosition(context, Level.OVERWORLD.identifier(), outside);
         rightClickBlock(context, MOVED_LEGACY_DOORWAY);
         waitForPosition(context, ROOM, ARRIVAL_FLOOR.above());
-        context.runOnClient(client -> client.player.connection.sendCommand("pocketrooms recover_gateway"));
+        context.runOnClient(client -> client.player.connection.sendCommand("hypercell recover_gateway"));
         context.waitFor(client -> BuiltInRegistries.BLOCK.getKey(client.level.getBlockState(INNER_DOORWAY).getBlock()).equals(DOORWAY));
         context.waitFor(client -> client.level.getBlockState(MARKER).is(Blocks.DIAMOND_BLOCK));
         rightClickBlock(context, INNER_DOORWAY);
@@ -726,7 +726,7 @@ public final class RoomRoundTrip implements FabricClientGameTest {
         rightClickBlock(context, exit);
         waitForPosition(context, Level.END.identifier(), movedOutside);
 
-        server.runCommand("pocketrooms reset confirm");
+        server.runCommand("hypercell reset confirm");
         server.waitFor(game -> game.getLevel(ResourceKey.create(Registries.DIMENSION, NETHER_ROOM)).getBlockState(marker).isAir()
             && game.getLevel(ResourceKey.create(Registries.DIMENSION, END_ROOM)).getBlockState(marker).isAir());
         LoggerFactory.getLogger(RoomRoundTrip.class).info("Pocket Rooms Nether and End routing, relocation, and reset passed");

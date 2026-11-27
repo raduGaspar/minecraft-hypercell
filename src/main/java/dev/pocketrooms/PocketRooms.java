@@ -189,7 +189,7 @@ public final class PocketRooms implements ModInitializer {
             }
         });
         CommandRegistrationCallback.EVENT.register((dispatcher, registries, environment) ->
-            dispatcher.register(Commands.literal("pocketrooms")
+            dispatcher.register(Commands.literal("hypercell")
                 .then(Commands.literal("exit").executes(context -> {
                     var source = context.getSource();
                     var player = source.getPlayerOrException();
