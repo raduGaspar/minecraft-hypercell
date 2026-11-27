@@ -1,4 +1,6 @@
-# Pocket Rooms
+# Hypercell
+
+**Expand inward.**
 
 Standalone Fabric proof of concept for Minecraft Java 26.3 and Java 25.
 

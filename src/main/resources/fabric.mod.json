@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "id": "pocket_rooms",
   "version": "${version}",
-  "name": "Pocket Rooms",
-  "description": "Enter and exit a small room in a separate Minecraft dimension.",
+  "name": "Hypercell",
+  "description": "Expand inward.",
   "entrypoints": {
     "main": ["dev.pocketrooms.PocketRooms"]
   },

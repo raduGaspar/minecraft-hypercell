@@ -6,4 +6,4 @@ pluginManagement {
     }
 }
 
-rootProject.name = 'pocket-rooms'
+rootProject.name = 'hypercell'
