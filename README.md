@@ -16,9 +16,9 @@ at 5%.
 4. Right-click the doorway inside to return to where you entered. If the saved
    spot is unavailable or unsafe, the exit uses the world's spawn point.
 
-New rooms are 16 × 16 × 16 blocks including the protected floor, walls, and
-ceiling. Their 14 × 14 × 14 interiors sit inside shells that meet at chunk
-boundaries. Existing rooms keep their original size and coordinates.
+Standard rooms are 16 × 16 × 16 blocks including the protected floor, walls,
+and ceiling. Their 14 × 14 × 14 interiors sit inside shells that meet at
+chunk boundaries. Existing rooms keep their original size and coordinates.
 If the usual landing spot is blocked, the mod searches the whole interior
 for supported air. A one-block opening can be entered in a crawling pose.
 
@@ -29,6 +29,11 @@ entrance keeps the room's original dimension and biome. Rooms built before
 biome inheritance keep their Void biome until reset. Mine either gateway with a pickaxe
 to move it. The room-side gateway can be placed within its own room and still
 acts as the exit.
+
+Combine unused doorways of the same size in a crafting grid. Two side by
+side double X, two stacked vertically double Y, and a filled 2 × 2 square
+doubles both. This build supports up to 32 × 32 × 16. The doorway tooltip
+shows its outer dimensions, its usable interior, and the interior block count.
 
 If the room-side gateway is lost, use `/pocketrooms recover_gateway` inside
 the room. It places a replacement in a clear spot without overwriting your

@@ -1,6 +1,8 @@
 {
   "block.pocket_rooms.doorway": "Pocket Room Doorway",
   "item.pocket_rooms.doorway": "Pocket Room Doorway",
+  "tooltip.pocket_rooms.room_size": "Room size (X × Y × Z): %s × %s × %s",
+  "tooltip.pocket_rooms.usable_size": "Usable interior: %s × %s × %s (%s blocks)",
   "message.pocket_rooms.entered": "Right-click the doorway inside to return.",
   "message.pocket_rooms.missing_room": "The Pocket Rooms dimension is unavailable.",
   "message.pocket_rooms.blocked_arrival": "The Pocket Rooms landing area is blocked.",

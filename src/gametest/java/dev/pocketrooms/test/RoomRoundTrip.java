@@ -24,7 +24,12 @@ import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.inventory.AnvilMenu;
+import net.minecraft.world.inventory.ContainerInput;
+import net.minecraft.world.inventory.CraftingMenu;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.TooltipFlag;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.Biomes;
@@ -187,7 +192,102 @@ public final class RoomRoundTrip implements FabricClientGameTest {
             verifyTightRoomLandings(context, world.getServer());
         }
         verifyLegacyLayout(context);
+        verifyExpandedRooms(context);
         LoggerFactory.getLogger(RoomRoundTrip.class).info("Pocket Rooms isolation, save/reload, relocation, and nested doorways passed");
+    }
+
+    private static void verifyExpandedRooms(ClientGameTestContext context) {
+        TestWorldSave save;
+        BlockPos table = new BlockPos(0, 201, 1);
+        BlockPos farSide = new BlockPos(85, 85, 5);
+        try (var world = context.worldBuilder().create()) {
+            save = world.getWorldSave();
+            var server = world.getServer();
+            server.runCommand("fill -2 200 -2 8 200 5 minecraft:stone");
+            server.runCommand("setblock 0 201 1 minecraft:crafting_table");
+            server.runCommand("gamemode survival @a");
+            teleportToEntrance(context, server, table, 3);
+            server.runCommand("fillbiome 0 196 0 15 207 15 minecraft:desert");
+
+            craftDoorway(context, server, table, "32 × 16 × 16", "5880", 0, 1);
+            placeHeldDoorway(context, server, FIRST_NEW_DOORWAY);
+            context.waitFor(client -> client.player.getMainHandItem().isEmpty());
+            visitRoom(context, server, FIRST_NEW_DOORWAY, 16, Blocks.AIR, false);
+
+            craftDoorway(context, server, table, "16 × 32 × 16", "5880", 0, 3);
+            placeHeldDoorway(context, server, SECOND_NEW_DOORWAY);
+            context.waitFor(client -> client.player.getMainHandItem().isEmpty());
+            visitRoom(context, server, SECOND_NEW_DOORWAY, 48, Blocks.AIR, false);
+
+            craftDoorway(context, server, table, "32 × 32 × 16", "12600", 0, 1, 3, 4);
+            placeHeldDoorway(context, server, MOVED_DOORWAY);
+            context.waitFor(client -> client.player.getMainHandItem().isEmpty());
+            visitRoom(context, server, MOVED_DOORWAY, 64, Blocks.AIR, false);
+            server.runOnServer(game -> {
+                var room = game.getLevel(ResourceKey.create(Registries.DIMENSION, ROOM));
+                if (!room.getBlockState(new BlockPos(47, 65, 5)).is(Blocks.BARRIER)
+                    || !room.getBlockState(new BlockPos(48, 65, 5)).is(Blocks.BARRIER)
+                    || !room.getBlockState(new BlockPos(53, 95, 5)).is(Blocks.BARRIER)
+                    || !room.getBlockState(new BlockPos(95, 85, 5)).is(Blocks.BARRIER)
+                    || !room.isEmptyBlock(new BlockPos(80, 85, 5))
+                    || !room.getBiome(new BlockPos(80, 85, 5)).is(Biomes.DESERT)) {
+                    throw new AssertionError("Expanded rooms have incorrect bounds, adjacency, or biome");
+                }
+            });
+            server.runCommand("execute in pocket_rooms:rooms run setblock 85 85 5 minecraft:diamond_block");
+        }
+        try (var world = save.open()) {
+            var server = world.getServer();
+            visitRoom(context, server, MOVED_DOORWAY, 64, Blocks.AIR, false);
+            server.runOnServer(game -> {
+                var room = game.getLevel(ResourceKey.create(Registries.DIMENSION, ROOM));
+                if (!room.getBlockState(farSide).is(Blocks.DIAMOND_BLOCK)) {
+                    throw new AssertionError("Expanded room contents did not persist");
+                }
+            });
+            mineDoorway(context, server, MOVED_DOORWAY);
+            expectSizeTooltip(context, "32 × 32 × 16", "12600");
+            placeHeldDoorway(context, server, MOVED_LEGACY_DOORWAY);
+            context.waitFor(client -> client.player.getMainHandItem().isEmpty());
+            visitRoom(context, server, MOVED_LEGACY_DOORWAY, 64, Blocks.AIR, false);
+            server.runCommand("pocketrooms reset confirm");
+            server.waitFor(game -> {
+                var room = game.getLevel(ResourceKey.create(Registries.DIMENSION, ROOM));
+                return room.isEmptyBlock(farSide) && room.getBiome(farSide).is(Biomes.THE_VOID);
+            });
+        }
+        LoggerFactory.getLogger(RoomRoundTrip.class).info("Pocket Rooms crafting, size tooltips, expanded geometry, and reset passed");
+    }
+
+    private static void craftDoorway(ClientGameTestContext context, TestServerContext server, BlockPos table,
+                                     String size, String volume, int... slots) {
+        teleportToEntrance(context, server, table, 3);
+        rightClickBlock(context, table);
+        context.waitFor(client -> client.player.containerMenu instanceof CraftingMenu);
+        server.runOnServer(game -> {
+            var player = game.getPlayerList().getPlayers().getFirst();
+            var menu = (CraftingMenu) player.containerMenu;
+            var doorway = BuiltInRegistries.ITEM.getValue(DOORWAY);
+            for (int slot : slots) {
+                menu.getInputGridSlots().get(slot).set(new ItemStack(doorway));
+            }
+            menu.clicked(0, 0, ContainerInput.PICKUP, player);
+            if (!menu.getCarried().is(doorway) || menu.getInputGridSlots().stream().anyMatch(slot -> slot.hasItem())) {
+                throw new AssertionError("Crafting did not produce the doorway and consume its inputs");
+            }
+            player.setItemInHand(InteractionHand.MAIN_HAND, menu.getCarried());
+            menu.setCarried(ItemStack.EMPTY);
+        });
+        context.runOnClient(client -> client.player.closeContainer());
+        expectSizeTooltip(context, size, volume);
+    }
+
+    private static void expectSizeTooltip(ClientGameTestContext context, String size, String volume) {
+        context.waitFor(client -> {
+            var tooltip = client.player.getMainHandItem().getTooltipLines(Item.TooltipContext.of(client.level), client.player, TooltipFlag.NORMAL);
+            return tooltip.stream().anyMatch(line -> line.getString().endsWith(size))
+                && tooltip.stream().anyMatch(line -> line.getString().endsWith("(" + volume + " blocks)"));
+        });
     }
 
     private static void verifyWardenLoot(TestServerContext server) {
