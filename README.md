@@ -35,9 +35,9 @@ side double X, two stacked vertically double Y, and a filled 2 × 2 square
 doubles both. Two in the same row with one empty cell between them double Z.
 A full 3 × 3 doubles all three axes. Crafted doorways can be combined again,
 up to 256 blocks on each axis. The tooltip shows the outer size, usable size,
-and interior block count. Rooms beyond 32 × 32 × 16 begin at the dimension's
-minimum build height and generate over multiple ticks. Use their entrance
-again after the room is ready.
+and interior block count. New rooms begin at the pocket dimension's minimum
+build height. Rooms beyond 32 × 32 × 16 generate over multiple ticks. Use
+their entrance again after the room is ready.
 
 If the room-side gateway is lost, use `/pocketrooms recover_gateway` inside
 the room. It places a replacement in a clear spot without overwriting your
