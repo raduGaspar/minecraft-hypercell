@@ -1,0 +1,29 @@
+name: Hypercell production build
+
+on:
+  push:
+    branches: [release]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: gradle
+      - name: Build production JAR
+        run: ./gradlew --no-daemon -PhypercellBuild=production build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hypercell-production
+          path: build/libs/hypercell-*.jar
+          if-no-files-found: error

@@ -152,7 +152,7 @@ public final class PocketRooms implements ModInitializer {
         .persistent(Codec.BOOL).build();
     private static final DataComponentType<UUID> GATEWAY_TOKEN = DataComponentType.<UUID>builder()
         .persistent(UUIDUtil.STRING_CODEC).networkSynchronized(UUIDUtil.STREAM_CODEC).build();
-    private static final Block DOORWAY = new DoorwayBlock(
+    static final Block DOORWAY = new DoorwayBlock(
         BlockBehaviour.Properties.of().setId(DOORWAY_KEY).strength(2.0F, 3_600_000.0F).requiresCorrectToolForDrops().noLootTable()
     );
     private static final BlockEntityType<DoorwayEntity> DOORWAY_ENTITY =
@@ -201,22 +201,7 @@ public final class PocketRooms implements ModInitializer {
                     return 1;
                 }))
                 .then(Commands.literal("recover_gateway").executes(context ->
-                    recoverGateway(context.getSource(), context.getSource().getPlayerOrException())))
-                .then(Commands.literal("give_gateway").requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
-                    .executes(context -> {
-                        var source = context.getSource();
-                        if (!source.getPlayerOrException().addItem(new ItemStack(DOORWAY))) {
-                            source.sendFailure(Component.translatable("message.pocket_rooms.inventory_full"));
-                            return 0;
-                        }
-                        return 1;
-                    }))
-                .then(Commands.literal("reset").requires(Commands.hasPermission(Commands.LEVEL_ADMINS))
-                    .executes(context -> {
-                        context.getSource().sendFailure(Component.translatable("message.pocket_rooms.reset_confirm"));
-                        return 0;
-                    })
-                    .then(Commands.literal("confirm").executes(context -> startReset(context.getSource()))))));
+                    recoverGateway(context.getSource(), context.getSource().getPlayerOrException())))));
         ServerTickEvents.END_SERVER_TICK.register(PocketRooms::tickRoomWork);
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
             ServerPlayer player = handler.player;
@@ -231,7 +216,7 @@ public final class PocketRooms implements ModInitializer {
         });
     }
 
-    private static int startReset(CommandSourceStack source) {
+    static int startReset(CommandSourceStack source) {
         MinecraftServer server = source.getServer();
         List<ServerLevel> rooms = POCKET_DIMENSIONS.stream().map(server::getLevel).filter(Objects::nonNull).toList();
         if (rooms.isEmpty()) {

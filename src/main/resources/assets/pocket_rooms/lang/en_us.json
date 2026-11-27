@@ -1,6 +1,6 @@
 {
-  "block.pocket_rooms.doorway": "Pocket Room Doorway",
-  "item.pocket_rooms.doorway": "Pocket Room Doorway",
+  "block.pocket_rooms.doorway": "Hypercell",
+  "item.pocket_rooms.doorway": "Hypercell",
   "tooltip.pocket_rooms.room_size": "Room size (X × Y × Z): %s × %s × %s",
   "tooltip.pocket_rooms.usable_size": "Usable interior: %s × %s × %s (%s blocks)",
   "message.pocket_rooms.entered": "Right-click the doorway inside to return.",

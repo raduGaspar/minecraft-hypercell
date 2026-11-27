@@ -8,6 +8,9 @@
     "main": ["dev.pocketrooms.PocketRooms"]
   },
   "mixins": ["pocket_rooms.mixins.json"],
+  "custom": {
+    "hypercell:build": "${buildMode}"
+  },
   "depends": {
     "fabricloader": ">=0.20.1",
     "minecraft": "26.3",

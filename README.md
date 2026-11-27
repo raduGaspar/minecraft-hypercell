@@ -2,6 +2,8 @@
 
 **Expand inward.**
 
+![Hypercell banner showing a sugar cane farm accessible through one doorway](assets/hero.png)
+
 Minecraft Java Edition **26.3** | **Fabric** with Fabric API | **Java 25**
 
 ## Features
@@ -16,26 +18,30 @@ Minecraft Java Edition **26.3** | **Fabric** with Fabric API | **Java 25**
 
 - `/hypercell exit` - Leave your current Hypercell room.
 - `/hypercell recover_gateway` - Replace a lost inner gateway from inside a Hypercell room.
-- `/hypercell give_gateway` - **Development and testing, operator-only.** Give yourself a doorway.
-- `/hypercell reset confirm` - **Development and testing, admin-only.** Clear all Hypercell rooms and item buffers once everyone leaves. Exterior gateways stay in place.
+- `/hypercell give_gateway` - **Development build, operator-only.** Give yourself a doorway.
+- `/hypercell reset confirm` - **Development build, admin-only.** Clear all Hypercell rooms and item buffers once everyone leaves. Exterior gateways stay in place.
 - `/data get block <x> <y> <z> room_id` - Inspect a placed doorway's room ID. Requires operator permissions.
 - `/execute in pocket_rooms:rooms run worldborder set <size>` - Set the border of Hypercell's Overworld dimension. Use `pocket_rooms:rooms_nether` or `pocket_rooms:rooms_end` for the other two. Requires operator permissions.
-
-The development and testing commands are also available in release builds with the listed permissions.
 
 ## Running
 
 ```text
 # Windows
 .\gradlew.bat build
-.\gradlew.bat runClient
-.\gradlew.bat runClientGameTest
+.\gradlew.bat -PhypercellBuild=development build
+.\gradlew.bat -PhypercellBuild=development runClient
+.\gradlew.bat -PhypercellBuild=development runClientGameTest
 
 # macOS / Linux
 ./gradlew build
-./gradlew runClient
-./gradlew runClientGameTest
+./gradlew -PhypercellBuild=development build
+./gradlew -PhypercellBuild=development runClient
+./gradlew -PhypercellBuild=development runClientGameTest
 
-# The build writes the mod JAR to build/libs/.
+# The build command defaults to production and writes to build/libs/.
+# Development builds write to build/development/libs/.
 # The development client keeps its saves under run/.
+
+# GitHub Actions builds a downloadable production JAR on pushes to release
+# and on manual runs. Modrinth uploads are manual.
 ```

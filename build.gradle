@@ -3,7 +3,16 @@ plugins {
 }
 
 group = 'dev.pocketrooms'
-version = '0.5.11'
+version = '0.5.12'
+
+def buildMode = providers.gradleProperty('hypercellBuild').getOrElse('production')
+if (!(buildMode in ['development', 'production'])) {
+    throw new GradleException('hypercellBuild must be development or production')
+}
+if (buildMode == 'development') {
+    layout.buildDirectory.set(layout.projectDirectory.dir('build/development'))
+    sourceSets.main.java.srcDir('src/development/java')
+}
 
 dependencies {
     minecraft 'com.mojang:minecraft:26.3'
@@ -25,5 +34,14 @@ tasks.withType(JavaCompile).configureEach {
 
 processResources {
     inputs.property 'version', project.version
-    filesMatching('fabric.mod.json') { expand version: project.version }
+    inputs.property 'buildMode', buildMode
+    filesMatching('fabric.mod.json') {
+        expand version: project.version, buildMode: buildMode
+        if (buildMode == 'development') {
+            filter { line ->
+                line.replace('"dev.pocketrooms.PocketRooms"',
+                    '"dev.pocketrooms.PocketRooms", "dev.pocketrooms.DevelopmentCommands"')
+            }
+        }
+    }
 }
