@@ -34,6 +34,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.ComponentSerialization;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.BlockTags;
@@ -76,6 +77,9 @@ public final class PocketRooms implements ModInitializer {
     private static final Identifier DOORWAY_ID = id("doorway");
     private static final UUID LEGACY_ROOM_ID = new UUID(0, 0);
     private static final ResourceKey<Level> ROOMS = ResourceKey.create(Registries.DIMENSION, id("rooms"));
+    private static final ResourceKey<Level> NETHER_ROOMS = ResourceKey.create(Registries.DIMENSION, id("rooms_nether"));
+    private static final ResourceKey<Level> END_ROOMS = ResourceKey.create(Registries.DIMENSION, id("rooms_end"));
+    private static final List<ResourceKey<Level>> POCKET_DIMENSIONS = List.of(ROOMS, NETHER_ROOMS, END_ROOMS);
     private static final ResourceKey<Block> DOORWAY_KEY = ResourceKey.create(Registries.BLOCK, DOORWAY_ID);
 
     private static final int ROOM_SIZE = 16;
@@ -153,7 +157,7 @@ public final class PocketRooms implements ModInitializer {
                 .then(Commands.literal("exit").executes(context -> {
                     var source = context.getSource();
                     var player = source.getPlayerOrException();
-                    if (!player.level().dimension().equals(ROOMS)) {
+                    if (!isPocketDimension(player.level().dimension())) {
                         source.sendFailure(Component.translatable("message.pocket_rooms.inside_only"));
                         return 0;
                     }
@@ -177,19 +181,14 @@ public final class PocketRooms implements ModInitializer {
                         return 0;
                     })
                     .then(Commands.literal("confirm").executes(context -> startReset(context.getSource()))))));
-        ServerTickEvents.END_SERVER_TICK.register(server -> {
-            ServerLevel room = server.getLevel(ROOMS);
-            if (room != null) {
-                tickReset(room);
-            }
-        });
+        ServerTickEvents.END_SERVER_TICK.register(PocketRooms::tickResets);
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
             ServerPlayer player = handler.player;
-            if (player.level().dimension().equals(ROOMS)) {
+            if (isPocketDimension(player.level().dimension())) {
                 UUID generation = player.level().getAttached(RESET_GENERATION);
                 if (generation != null && !generation.equals(player.getAttached(RESET_GENERATION))) {
                     saveReturnPath(player, returnPath(player).stream()
-                        .filter(point -> !point.dimension().equals(ROOMS)).toList());
+                        .filter(point -> !isPocketDimension(point.dimension())).toList());
                     exit(player);
                 }
             }
@@ -197,21 +196,57 @@ public final class PocketRooms implements ModInitializer {
     }
 
     private static int startReset(CommandSourceStack source) {
-        ServerLevel room = source.getServer().getLevel(ROOMS);
-        if (room == null) {
+        MinecraftServer server = source.getServer();
+        List<ServerLevel> rooms = POCKET_DIMENSIONS.stream().map(server::getLevel).filter(Objects::nonNull).toList();
+        if (rooms.isEmpty()) {
             source.sendFailure(Component.translatable("message.pocket_rooms.missing_room"));
             return 0;
         }
-        if (room.hasAttached(RESET_CURSOR) || !room.players().isEmpty()) {
-            source.sendFailure(Component.translatable(room.hasAttached(RESET_CURSOR)
-                ? "message.pocket_rooms.reset_running" : "message.pocket_rooms.reset_occupied"));
+        if (isResetting(server)) {
+            source.sendFailure(Component.translatable("message.pocket_rooms.reset_running"));
             return 0;
         }
-        room.setAttached(RESET_GENERATION, UUID.randomUUID());
-        room.setAttached(RESET_CURSOR, 0);
-        room.setAttached(RESET_REQUESTER, source);
+        if (rooms.stream().anyMatch(room -> !room.players().isEmpty())) {
+            source.sendFailure(Component.translatable("message.pocket_rooms.reset_occupied"));
+            return 0;
+        }
+        UUID generation = UUID.randomUUID();
+        for (ServerLevel room : rooms) {
+            room.setAttached(RESET_GENERATION, generation);
+            if (room.dimension().equals(ROOMS)) {
+                room.setAttached(RESET_CURSOR, 0);
+            } else if (room.hasAttached(ROOM_SLOTS)) {
+                room.setAttached(RESET_CURSOR, 1);
+            }
+        }
+        server.overworld().setAttached(RESET_REQUESTER, source);
         source.sendSuccess(() -> Component.translatable("message.pocket_rooms.reset_started"), false);
         return 1;
+    }
+
+    private static boolean isResetting(MinecraftServer server) {
+        for (ResourceKey<Level> dimension : POCKET_DIMENSIONS) {
+            ServerLevel room = server.getLevel(dimension);
+            if (room != null && room.hasAttached(RESET_CURSOR)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void tickResets(MinecraftServer server) {
+        boolean pending = false;
+        for (ResourceKey<Level> dimension : POCKET_DIMENSIONS) {
+            ServerLevel room = server.getLevel(dimension);
+            if (room != null && room.hasAttached(RESET_CURSOR)) {
+                tickReset(room);
+                pending |= room.hasAttached(RESET_CURSOR);
+            }
+        }
+        if (!pending && server.overworld().hasAttached(RESET_REQUESTER)) {
+            CommandSourceStack requester = server.overworld().removeAttached(RESET_REQUESTER);
+            requester.sendSuccess(() -> Component.translatable("message.pocket_rooms.reset_done"), false);
+        }
     }
 
     private static void tickReset(ServerLevel room) {
@@ -237,10 +272,6 @@ public final class PocketRooms implements ModInitializer {
         room.removeAttached(AUTOMATION_ENTRANCES);
         room.removeAttached(GATEWAY_TOKENS);
         room.removeAttached(RESET_CURSOR);
-        CommandSourceStack requester = room.removeAttached(RESET_REQUESTER);
-        if (requester != null) {
-            requester.sendSuccess(() -> Component.translatable("message.pocket_rooms.reset_done"), false);
-        }
     }
 
     private static void clearRoom(ServerLevel room, int slot, BlockPos corner) {
@@ -270,7 +301,7 @@ public final class PocketRooms implements ModInitializer {
             stack.set(ROOM_GATEWAY, true);
             stack.set(GATEWAY_TOKEN, renewGatewayToken(level, roomId));
         } else if (entity instanceof DoorwayEntity entry) {
-            if (level instanceof ServerLevel exterior && !level.dimension().equals(ROOMS)) {
+            if (level instanceof ServerLevel exterior && !isPocketDimension(level.dimension())) {
                 releaseAutomationEntrance(exterior, entry);
             }
             stack.set(ROOM_ID, entry.roomId);
@@ -285,16 +316,44 @@ public final class PocketRooms implements ModInitializer {
         return Identifier.fromNamespaceAndPath("pocket_rooms", path);
     }
 
+    private static boolean isPocketDimension(ResourceKey<Level> dimension) {
+        return POCKET_DIMENSIONS.contains(dimension);
+    }
+
+    private static ResourceKey<Level> pocketDimensionFor(ResourceKey<Level> origin) {
+        if (origin.equals(Level.NETHER) || origin.equals(NETHER_ROOMS)) {
+            return NETHER_ROOMS;
+        }
+        if (origin.equals(Level.END) || origin.equals(END_ROOMS)) {
+            return END_ROOMS;
+        }
+        return ROOMS;
+    }
+
+    private static ServerLevel findAssignedPocket(MinecraftServer server, UUID roomId) {
+        if (roomId.equals(LEGACY_ROOM_ID)) {
+            return server.getLevel(ROOMS);
+        }
+        // The saved slot is the binding. Moving the doorway leaves that slot and its contents intact.
+        for (ResourceKey<Level> dimension : POCKET_DIMENSIONS) {
+            ServerLevel room = server.getLevel(dimension);
+            if (room != null && room.getAttachedOrElse(ROOM_SLOTS, Map.of()).containsKey(roomId)) {
+                return room;
+            }
+        }
+        return null;
+    }
+
     private static Storage<ItemVariant> findItemStorage(DoorwayEntity doorway, Direction side) {
         if (!(doorway.getLevel() instanceof ServerLevel level) || side == null) {
             return null;
         }
-        if (level.dimension().equals(ROOMS)) {
+        if (isPocketDimension(level.dimension())) {
             return !level.hasAttached(RESET_CURSOR) && doorway.gateway && doorway.getBlockPos().equals(
                 level.getAttachedOrElse(ROOM_GATEWAYS, Map.of()).get(doorway.roomId))
                 ? RoomItemTransfer.storage(level, doorway.roomId, true, side) : null;
         }
-        ServerLevel room = level.getServer().getLevel(ROOMS);
+        ServerLevel room = findAssignedPocket(level.getServer(), doorway.roomId);
         return room != null && claimAutomationEntrance(room, level, doorway)
             ? RoomItemTransfer.storage(room, doorway.roomId, false, side) : null;
     }
@@ -323,7 +382,7 @@ public final class PocketRooms implements ModInitializer {
     }
 
     private static void releaseAutomationEntrance(ServerLevel exterior, DoorwayEntity doorway) {
-        ServerLevel room = exterior.getServer().getLevel(ROOMS);
+        ServerLevel room = findAssignedPocket(exterior.getServer(), doorway.roomId);
         if (room != null) {
             var entrances = room.getAttachedOrElse(AUTOMATION_ENTRANCES, Map.of());
             if (GlobalPos.of(exterior.dimension(), doorway.getBlockPos()).equals(entrances.get(doorway.roomId))) {
@@ -338,7 +397,7 @@ public final class PocketRooms implements ModInitializer {
         if (exterior.getGameTime() % 20 != 0) {
             return;
         }
-        ServerLevel room = exterior.getServer().getLevel(ROOMS);
+        ServerLevel room = findAssignedPocket(exterior.getServer(), doorway.roomId);
         if (room != null && claimAutomationEntrance(room, exterior, doorway)) {
             int slot = doorway.roomId.equals(LEGACY_ROOM_ID) ? 0
                 : room.getAttachedOrElse(ROOM_SLOTS, Map.of()).getOrDefault(doorway.roomId, -1);
@@ -376,6 +435,9 @@ public final class PocketRooms implements ModInitializer {
     }
 
     private static int lastLegacySlot(Level level) {
+        if (!level.dimension().equals(ROOMS)) {
+            return -1;
+        }
         return level.getAttachedOrElse(LAST_LEGACY_SLOT, level.getAttachedOrElse(ROOM_SLOTS, Map.of()).size());
     }
 
@@ -388,7 +450,7 @@ public final class PocketRooms implements ModInitializer {
     }
 
     private static int roomSlotAt(Level level, BlockPos pos) {
-        if (!level.dimension().equals(ROOMS)) {
+        if (!isPocketDimension(level.dimension())) {
             return -1;
         }
         int lastLegacy = lastLegacySlot(level);
@@ -405,7 +467,8 @@ public final class PocketRooms implements ModInitializer {
             return slot <= lastLegacy ? slot : -1;
         }
         slot += lastLegacy + 1;
-        return slot <= level.getAttachedOrElse(ROOM_SLOTS, Map.of()).size() ? slot : -1;
+        return (slot > 0 || level.dimension().equals(ROOMS))
+            && slot <= level.getAttachedOrElse(ROOM_SLOTS, Map.of()).size() ? slot : -1;
     }
 
     private static BlockPos roomCorner(Level level, int slot) {
@@ -534,22 +597,11 @@ public final class PocketRooms implements ModInitializer {
 
     private static void enter(ServerPlayer player, BlockPos doorway) {
         ServerLevel origin = player.level();
-        ServerLevel room = origin.getServer().getLevel(ROOMS);
-        if (room == null) {
-            player.sendOverlayMessage(Component.translatable("message.pocket_rooms.missing_room"));
-            return;
-        }
-        if (room.hasAttached(RESET_CURSOR)) {
+        MinecraftServer server = origin.getServer();
+        if (isResetting(server)) {
             player.sendOverlayMessage(Component.translatable("message.pocket_rooms.reset_running"));
             return;
         }
-        if (room.getAttached(LAST_LEGACY_SLOT) == null) {
-            int existingRooms = room.getAttachedOrElse(ROOM_SLOTS, Map.of()).size();
-            boolean hasLegacyRooms = existingRooms > 0 || room.getBlockState(ARRIVAL.below()).is(Blocks.BEDROCK);
-            room.setAttached(LAST_LEGACY_SLOT, hasLegacyRooms ? existingRooms : -1);
-        }
-
-        int slot = 0;
         var entry = origin.getBlockEntity(doorway) instanceof DoorwayEntity existing ? existing : null;
         if (entry == null) {
             entry = new DoorwayEntity(doorway, origin.getBlockState(doorway));
@@ -557,6 +609,21 @@ public final class PocketRooms implements ModInitializer {
             entry.setChanged();
         }
         UUID roomId = entry.roomId;
+        ServerLevel room = findAssignedPocket(server, roomId);
+        if (room == null && !roomId.equals(LEGACY_ROOM_ID)) {
+            room = server.getLevel(pocketDimensionFor(origin.dimension()));
+        }
+        if (room == null) {
+            player.sendOverlayMessage(Component.translatable("message.pocket_rooms.missing_room"));
+            return;
+        }
+        if (room.dimension().equals(ROOMS) && room.getAttached(LAST_LEGACY_SLOT) == null) {
+            int existingRooms = room.getAttachedOrElse(ROOM_SLOTS, Map.of()).size();
+            boolean hasLegacyRooms = existingRooms > 0 || room.getBlockState(ARRIVAL.below()).is(Blocks.BEDROCK);
+            room.setAttached(LAST_LEGACY_SLOT, hasLegacyRooms ? existingRooms : -1);
+        }
+
+        int slot = 0;
         if (!LEGACY_ROOM_ID.equals(roomId)) {
             Map<UUID, Integer> slots = room.getAttachedOrElse(ROOM_SLOTS, Map.of());
             slot = slots.getOrDefault(roomId, 0);
@@ -574,7 +641,7 @@ public final class PocketRooms implements ModInitializer {
 
         BlockPos corner = roomCorner(room, slot);
         prepareRoom(room, slot, roomId, corner);
-        if (origin != room) {
+        if (!isPocketDimension(origin.dimension())) {
             claimAutomationEntrance(room, origin, entry);
         }
         RoomLanding landing = findRoomLanding(room, slot, player);
@@ -589,7 +656,7 @@ public final class PocketRooms implements ModInitializer {
             if (generation != null) {
                 player.setAttached(RESET_GENERATION, generation);
             }
-            var path = new ArrayList<>(origin == room ? returnPath(player) : List.<GlobalPos>of());
+            var path = new ArrayList<>(isPocketDimension(origin.dimension()) ? returnPath(player) : List.<GlobalPos>of());
             path.add(returnPoint);
             saveReturnPath(player, path);
             player.sendOverlayMessage(Component.translatable("message.pocket_rooms.entered"));
@@ -735,7 +802,7 @@ public final class PocketRooms implements ModInitializer {
 
         @Override
         public <T extends BlockEntity> BlockEntityTicker<T> getTicker(Level level, BlockState state, BlockEntityType<T> type) {
-            if (!(level instanceof ServerLevel exterior) || level.dimension().equals(ROOMS) || type != DOORWAY_ENTITY) {
+            if (!(level instanceof ServerLevel exterior) || isPocketDimension(level.dimension()) || type != DOORWAY_ENTITY) {
                 return null;
             }
             return (world, pos, block, entity) -> {

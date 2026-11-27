@@ -23,10 +23,12 @@ If the usual landing spot is blocked, the mod searches the whole interior
 for supported air. A one-block opening can be entered in a crawling pose.
 
 Each fresh doorway gets a UUID on placement, and its room is built on first
-use. To move an entrance, mine it with a pickaxe, collect the doorway it
-drops, and place that item elsewhere. It opens the same room with its contents
-intact. You can also mine the gateway inside a room with a pickaxe and place
-it anywhere inside that same room. It still acts as the room's exit.
+use. New rooms inherit the Overworld, Nether, or End rules from the dimension
+where you first open the doorway. All three use the Void biome and empty
+terrain. Existing rooms keep their dimensions, and moving an entrance across
+dimensions still opens its original room. Mine either gateway with a pickaxe
+to move it. The room-side gateway can be placed within its own room and still
+acts as the exit.
 
 If the room-side gateway is lost, use `/pocketrooms recover_gateway` inside
 the room. It places a replacement in a clear spot without overwriting your
@@ -36,8 +38,9 @@ commands are available to regular players.
 ## Resetting a test world
 
 Have everyone leave the pocket rooms, then run `/pocketrooms reset confirm`.
-This clears all room blocks, entities, and buffered items. The Overworld and
-its doorways stay in place. Wait for the reset confirmation, then use any
+This clears all room blocks, entities, and buffered items across the three
+pocket dimensions. The outside worlds and their doorways stay in place.
+Wait for the reset confirmation, then use any
 outside doorway to create a fresh room. The give and reset commands require
 operator permissions.
 

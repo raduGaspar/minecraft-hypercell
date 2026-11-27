@@ -3,7 +3,7 @@ plugins {
 }
 
 group = 'dev.pocketrooms'
-version = '0.5.4'
+version = '0.5.5'
 
 dependencies {
     minecraft 'com.mojang:minecraft:26.3'

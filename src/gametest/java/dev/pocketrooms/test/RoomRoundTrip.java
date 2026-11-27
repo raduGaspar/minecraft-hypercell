@@ -25,6 +25,8 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.dimension.BuiltinDimensionTypes;
+import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.level.storage.loot.LootParams;
 import net.minecraft.world.level.storage.loot.parameters.LootContextParamSets;
 import net.minecraft.world.level.storage.loot.parameters.LootContextParams;
@@ -46,6 +48,8 @@ public final class RoomRoundTrip implements FabricClientGameTest {
     private static final BlockPos ARRIVAL_FLOOR = new BlockPos(4, 64, 5);
     private static final BlockPos MARKER = new BlockPos(2, 65, 5);
     private static final Identifier ROOM = Identifier.fromNamespaceAndPath("pocket_rooms", "rooms");
+    private static final Identifier NETHER_ROOM = Identifier.fromNamespaceAndPath("pocket_rooms", "rooms_nether");
+    private static final Identifier END_ROOM = Identifier.fromNamespaceAndPath("pocket_rooms", "rooms_end");
     private static final Identifier DOORWAY = Identifier.fromNamespaceAndPath("pocket_rooms", "doorway");
 
     @Override
@@ -418,7 +422,78 @@ public final class RoomRoundTrip implements FabricClientGameTest {
             context.waitFor(client -> client.level.getBlockState(new BlockPos(4, 79, -11)).is(Blocks.BARRIER));
             rightClickBlock(context, INNER_DOORWAY.offset(0, 0, -16));
             waitForPosition(context, Level.OVERWORLD.identifier(), outside);
+            verifyDimensionRooms(context, server);
         }
+    }
+
+    private static void verifyDimensionRooms(ClientGameTestContext context, TestServerContext server) {
+        BlockPos arrival = ARRIVAL_FLOOR.offset(FIRST_ROOM, 1, 0);
+        BlockPos exit = INNER_DOORWAY.offset(FIRST_ROOM, 0, 0);
+        BlockPos marker = MARKER.offset(FIRST_ROOM, 0, 0);
+        BlockPos outside = new BlockPos(4, 201, 0);
+
+        prepareExterior(context, server, Level.NETHER);
+        placeDoorway(context, server, SECOND_NEW_DOORWAY);
+        teleportToEntrance(context, server, SECOND_NEW_DOORWAY, 0);
+        rightClickBlock(context, SECOND_NEW_DOORWAY);
+        waitForPosition(context, NETHER_ROOM, arrival);
+        verifyPocketType(server, BuiltinDimensionTypes.NETHER, exit);
+        server.runCommand("execute in pocket_rooms:rooms_nether run setblock 18 65 5 minecraft:gold_block");
+        rightClickBlock(context, exit);
+        waitForPosition(context, Level.NETHER.identifier(), outside);
+
+        prepareExterior(context, server, Level.END);
+        placeDoorway(context, server, SECOND_NEW_DOORWAY);
+        teleportToEntrance(context, server, SECOND_NEW_DOORWAY, 0);
+        rightClickBlock(context, SECOND_NEW_DOORWAY);
+        waitForPosition(context, END_ROOM, arrival);
+        verifyPocketType(server, BuiltinDimensionTypes.END, exit);
+        context.waitFor(client -> client.level.getBlockState(marker).isAir());
+        server.runCommand("execute in pocket_rooms:rooms_end run setblock 18 65 5 minecraft:diamond_block");
+        rightClickBlock(context, exit);
+        waitForPosition(context, Level.END.identifier(), outside);
+
+        server.runCommand("execute in minecraft:the_nether run tp @a 4.5 201 0.5 0 0");
+        waitForPosition(context, Level.NETHER.identifier(), outside);
+        mineDoorway(context, server, SECOND_NEW_DOORWAY);
+        server.runCommand("execute in minecraft:the_end run tp @a 4.5 201 0.5 0 0");
+        waitForPosition(context, Level.END.identifier(), outside);
+        placeHeldDoorway(context, server, MOVED_DOORWAY);
+        server.runCommand("clear @a pocket_rooms:doorway");
+        context.waitFor(client -> client.player.getMainHandItem().isEmpty());
+        BlockPos movedOutside = teleportToEntrance(context, server, MOVED_DOORWAY, 0);
+        rightClickBlock(context, MOVED_DOORWAY);
+        waitForPosition(context, NETHER_ROOM, arrival);
+        context.waitFor(client -> client.level.getBlockState(marker).is(Blocks.GOLD_BLOCK));
+        server.runOnServer(game -> verifyGatewayFaces(game.getLevel(Level.END), MOVED_DOORWAY));
+        rightClickBlock(context, exit);
+        waitForPosition(context, Level.END.identifier(), movedOutside);
+
+        server.runCommand("pocketrooms reset confirm");
+        server.waitFor(game -> game.getLevel(ResourceKey.create(Registries.DIMENSION, NETHER_ROOM)).getBlockState(marker).isAir()
+            && game.getLevel(ResourceKey.create(Registries.DIMENSION, END_ROOM)).getBlockState(marker).isAir());
+        LoggerFactory.getLogger(RoomRoundTrip.class).info("Pocket Rooms Nether and End routing, relocation, and reset passed");
+    }
+
+    private static void prepareExterior(ClientGameTestContext context, TestServerContext server, ResourceKey<Level> dimension) {
+        String commandPrefix = "execute in " + dimension.identifier() + " run ";
+        server.runCommand(commandPrefix + "forceload add 0 0");
+        server.waitFor(game -> game.getLevel(dimension).isLoaded(SECOND_NEW_DOORWAY));
+        server.runCommand(commandPrefix + "fill 0 200 0 8 200 5 minecraft:stone");
+        server.runCommand(commandPrefix + "tp @a 4.5 201 0.5 0 0");
+        waitForPosition(context, dimension.identifier(), new BlockPos(4, 201, 0));
+    }
+
+    private static void verifyPocketType(TestServerContext server, ResourceKey<DimensionType> type, BlockPos exit) {
+        server.runOnServer(game -> {
+            var room = game.getPlayerList().getPlayers().getFirst().level();
+            if (!room.dimensionTypeRegistration().is(type)) {
+                throw new AssertionError("Unexpected pocket dimension type for " + room.dimension().identifier());
+            }
+            verifyGatewayFaces(room, exit);
+            var source = type.equals(BuiltinDimensionTypes.NETHER) ? Level.NETHER : Level.END;
+            verifyGatewayFaces(game.getLevel(source), SECOND_NEW_DOORWAY);
+        });
     }
 
     private static void placeDoorway(ClientGameTestContext context, TestServerContext server, BlockPos doorway) {
