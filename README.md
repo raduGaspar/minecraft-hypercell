@@ -23,10 +23,10 @@ If the usual landing spot is blocked, the mod searches the whole interior
 for supported air. A one-block opening can be entered in a crawling pose.
 
 Each fresh doorway gets a UUID on placement, and its room is built on first
-use. New rooms inherit the Overworld, Nether, or End rules from the dimension
-where you first open the doorway. All three use the Void biome and empty
-terrain. Existing rooms keep their dimensions, and moving an entrance across
-dimensions still opens its original room. Mine either gateway with a pickaxe
+use. New rooms inherit the Overworld, Nether, or End rules and the biome at
+the doorway when you first open it. The room still starts empty. Moving an
+entrance keeps the room's original dimension and biome. Rooms built before
+biome inheritance keep their Void biome until reset. Mine either gateway with a pickaxe
 to move it. The room-side gateway can be placed within its own room and still
 acts as the exit.
 

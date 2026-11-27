@@ -16,13 +16,18 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.Container;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.attribute.EnvironmentAttributes;
+import net.minecraft.world.entity.MobCategory;
 import net.minecraft.world.entity.Pose;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.decoration.ArmorStand;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.inventory.AnvilMenu;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.dimension.BuiltinDimensionTypes;
@@ -32,6 +37,7 @@ import net.minecraft.world.level.storage.loot.parameters.LootContextParamSets;
 import net.minecraft.world.level.storage.loot.parameters.LootContextParams;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.Vec3;
 import org.slf4j.LoggerFactory;
 
 public final class RoomRoundTrip implements FabricClientGameTest {
@@ -107,7 +113,9 @@ public final class RoomRoundTrip implements FabricClientGameTest {
 
                 placeDoorway(context, server, FIRST_NEW_DOORWAY);
                 placeDoorway(context, server, SECOND_NEW_DOORWAY);
+                server.runCommand("fillbiome 0 196 0 15 207 15 minecraft:desert");
                 visitRoom(context, server, FIRST_NEW_DOORWAY, FIRST_ROOM, Blocks.AIR, true);
+                server.runCommand("fillbiome 0 196 0 15 207 15 minecraft:ocean");
                 visitRoom(context, server, SECOND_NEW_DOORWAY, SECOND_ROOM, Blocks.AIR, false);
                 server.runOnServer(game -> {
                     for (var room : game.getAllLevels()) {
@@ -115,6 +123,16 @@ public final class RoomRoundTrip implements FabricClientGameTest {
                             && (!room.getBlockState(new BlockPos(31, 65, 5)).is(Blocks.BARRIER)
                                 || !room.getBlockState(new BlockPos(32, 65, 5)).is(Blocks.BARRIER))) {
                             throw new AssertionError("Adjacent room walls should touch at the chunk boundary");
+                        }
+                        if (room.dimension().identifier().equals(ROOM)) {
+                            verifyBiome(room, FIRST_ROOM, Biomes.DESERT);
+                            verifyBiome(room, SECOND_ROOM, Biomes.OCEAN);
+                            var desertSpawns = room.environmentAttributes().getValue(EnvironmentAttributes.NATURAL_MOB_SPAWNS,
+                                MARKER.offset(FIRST_ROOM, 0, 0));
+                            if (desertSpawns.getMobsToSpawn(MobCategory.MONSTER).unwrap().stream()
+                                .noneMatch(spawn -> spawn.value().type().equals(EntityTypes.HUSK))) {
+                                throw new AssertionError("Desert room did not inherit the husk spawn entry");
+                            }
                         }
                     }
                 });
@@ -141,6 +159,11 @@ public final class RoomRoundTrip implements FabricClientGameTest {
             try {
                 server.waitFor(game -> game.getPlayerList().getPlayers().getFirst().isShiftKeyDown());
                 visitRoom(context, server, MOVED_DOORWAY, FIRST_ROOM, Blocks.GOLD_BLOCK, false);
+                server.runOnServer(game -> {
+                    var room = game.getLevel(ResourceKey.create(Registries.DIMENSION, ROOM));
+                    verifyBiome(room, FIRST_ROOM, Biomes.DESERT);
+                    verifyBiome(room, SECOND_ROOM, Biomes.OCEAN);
+                });
             } finally {
                 context.getInput().releaseKey(options -> options.keyShift);
             }
@@ -271,6 +294,7 @@ public final class RoomRoundTrip implements FabricClientGameTest {
             return room.getBlockState(new BlockPos(36, 68, 5)).isAir()
                 && room.getBlockState(MARKER).isAir()
                 && room.getBlockState(MARKER.offset(FIRST_ROOM, 0, 0)).isAir()
+                && room.getBiome(MARKER.offset(FIRST_ROOM, 0, 0)).is(Biomes.THE_VOID)
                 && room.getEntitiesOfClass(ArmorStand.class, new AABB(
                     32, 64, 0, 48, 80, 16)).isEmpty();
         });
@@ -283,7 +307,9 @@ public final class RoomRoundTrip implements FabricClientGameTest {
         rightClickBlock(context, SECOND_NEW_DOORWAY);
         waitForPosition(context, ROOM, ARRIVAL_FLOOR.offset(FIRST_ROOM, 1, 0));
         server.runOnServer(game -> {
-            var input = ItemStorage.SIDED.find(game.getLevel(key), INNER_DOORWAY.offset(FIRST_ROOM, 0, 0), Direction.DOWN);
+            var room = game.getLevel(key);
+            verifyBiome(room, FIRST_ROOM, Biomes.OCEAN);
+            var input = ItemStorage.SIDED.find(room, INNER_DOORWAY.offset(FIRST_ROOM, 0, 0), Direction.DOWN);
             if (input == null || input.nonEmptyViews().iterator().hasNext()) {
                 throw new AssertionError("Fresh room has no gateway or still contains the old input buffer");
             }
@@ -526,6 +552,15 @@ public final class RoomRoundTrip implements FabricClientGameTest {
         server.waitFor(game -> game.getPlayerList().getPlayers().getFirst().level().getBlockState(doorway).isAir());
         server.runCommand("clear @a minecraft:diamond_pickaxe");
         teleportToEntrance(context, server, doorway, doorway.getZ());
+        server.runOnServer(game -> {
+            var player = game.getPlayerList().getPlayers().getFirst();
+            // The mine test still requires the real drop, even if it bounced away from the doorway.
+            for (ItemEntity drop : player.level().getEntitiesOfClass(ItemEntity.class, new AABB(doorway).inflate(3),
+                item -> BuiltInRegistries.ITEM.getKey(item.getItem().getItem()).equals(DOORWAY))) {
+                drop.teleportTo(player.getX(), player.getY(), player.getZ());
+                drop.setDeltaMovement(Vec3.ZERO);
+            }
+        });
         context.waitFor(client -> BuiltInRegistries.ITEM.getKey(client.player.getMainHandItem().getItem()).equals(DOORWAY));
     }
 
@@ -608,6 +643,14 @@ public final class RoomRoundTrip implements FabricClientGameTest {
     private static void waitForPosition(ClientGameTestContext context, Identifier dimension, BlockPos pos) {
         context.waitFor(client -> client.player != null && client.player.level().dimension().identifier().equals(dimension)
             && client.player.blockPosition().equals(pos) && client.player.onGround());
+    }
+
+    private static void verifyBiome(ServerLevel room, int x, ResourceKey<Biome> expected) {
+        for (BlockPos pos : BlockPos.betweenClosed(x, 64, 0, x + 15, 79, 15)) {
+            if (!room.getBiome(pos).is(expected)) {
+                throw new AssertionError("Expected " + expected.identifier() + " at " + pos + ", got " + room.getBiome(pos));
+            }
+        }
     }
 
     private static void rightClickBlock(ClientGameTestContext context, BlockPos pos) {

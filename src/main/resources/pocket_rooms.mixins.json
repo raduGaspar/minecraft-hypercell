@@ -1,0 +1,9 @@
+{
+  "required": true,
+  "package": "dev.pocketrooms.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "mixins": ["BiomeManagerMixin"],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

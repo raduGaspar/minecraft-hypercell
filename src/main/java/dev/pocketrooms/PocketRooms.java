@@ -24,6 +24,8 @@ import net.minecraft.commands.Commands;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.GlobalPos;
+import net.minecraft.core.Holder;
+import net.minecraft.core.QuartPos;
 import net.minecraft.core.Registry;
 import net.minecraft.core.UUIDUtil;
 import net.minecraft.core.component.DataComponentType;
@@ -53,6 +55,8 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.EntityBlock;
@@ -280,6 +284,7 @@ public final class PocketRooms implements ModInitializer {
         int height = legacy ? LEGACY_HEIGHT : ROOM_SIZE;
         BlockPos min = corner.offset(0, FLOOR_Y, 0);
         BlockPos max = corner.offset(width - 1, FLOOR_Y + height - 1, width - 1);
+        setRoomBiome(room, corner, width, height, room.registryAccess().lookupOrThrow(Registries.BIOME).getOrThrow(Biomes.THE_VOID));
         for (BlockPos pos : BlockPos.betweenClosed(min, max)) {
             if (!room.isEmptyBlock(pos)) {
                 room.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS | Block.UPDATE_SKIP_ALL_SIDEEFFECTS);
@@ -316,7 +321,7 @@ public final class PocketRooms implements ModInitializer {
         return Identifier.fromNamespaceAndPath("pocket_rooms", path);
     }
 
-    private static boolean isPocketDimension(ResourceKey<Level> dimension) {
+    public static boolean isPocketDimension(ResourceKey<Level> dimension) {
         return POCKET_DIMENSIONS.contains(dimension);
     }
 
@@ -487,7 +492,22 @@ public final class PocketRooms implements ModInitializer {
             || pos.getZ() == 0 || pos.getZ() == width - 1;
     }
 
-    private static void prepareRoom(ServerLevel room, int slot, UUID roomId, BlockPos corner) {
+    private static void setRoomBiome(ServerLevel room, BlockPos corner, int width, int height, Holder<Biome> biome) {
+        // Both room layouts fit in a single chunk. Biome cells cover four blocks on each axis.
+        var chunk = room.getChunkAt(corner);
+        int minX = QuartPos.fromBlock(corner.getX());
+        int minY = QuartPos.fromBlock(FLOOR_Y);
+        int minZ = QuartPos.fromBlock(corner.getZ());
+        int maxX = QuartPos.fromBlock(corner.getX() + width - 1);
+        int maxY = QuartPos.fromBlock(FLOOR_Y + height - 1);
+        int maxZ = QuartPos.fromBlock(corner.getZ() + width - 1);
+        chunk.fillBiomesFromNoise((x, y, z) -> x >= minX && x <= maxX && y >= minY && y <= maxY && z >= minZ && z <= maxZ
+            ? biome : chunk.getNoiseBiome(x, y, z));
+        chunk.markUnsaved();
+        room.getChunkSource().chunkMap.resendBiomesForChunks(List.of(chunk));
+    }
+
+    private static void prepareRoom(ServerLevel room, int slot, UUID roomId, BlockPos corner, Holder<Biome> biome) {
         if (room.getAttachedOrElse(ROOM_GATEWAYS, Map.of()).containsKey(roomId)) {
             return;
         }
@@ -500,6 +520,7 @@ public final class PocketRooms implements ModInitializer {
 
         int width = legacy ? LEGACY_WIDTH : ROOM_SIZE;
         int height = legacy ? LEGACY_HEIGHT : ROOM_SIZE;
+        setRoomBiome(room, corner, width, height, biome);
         for (BlockPos pos : BlockPos.betweenClosed(0, FLOOR_Y, 0, width - 1, FLOOR_Y + height - 1, width - 1)) {
             if (isBoundary(pos, width, height)) {
                 // A visible walking surface helps players judge distance in the void.
@@ -640,7 +661,7 @@ public final class PocketRooms implements ModInitializer {
         }
 
         BlockPos corner = roomCorner(room, slot);
-        prepareRoom(room, slot, roomId, corner);
+        prepareRoom(room, slot, roomId, corner, origin.getBiome(doorway));
         if (!isPocketDimension(origin.dimension())) {
             claimAutomationEntrance(room, origin, entry);
         }
